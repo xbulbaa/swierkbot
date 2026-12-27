@@ -64,11 +64,6 @@ public class SwierkModClient implements ClientModInitializer {
             {0, 0}, {1, 0}, {0, 1}, {1, 1}
     };
 
-    // Kolejnosc naroznikow w pniu 2x2 tworzaca spiralne schodki (zgodna ze wskazowkami zegara)
-    private static final int[][] SPIRAL_RING = {
-            {0, 0}, {1, 0}, {1, 1}, {0, 1}
-    };
-
     private enum Phase {
         IDLE,
         FIND_SAPLING,
@@ -76,9 +71,7 @@ public class SwierkModClient implements ClientModInitializer {
         BONEMEAL,
         WAIT_GROWTH,
         FIND_AXE,
-        CLIMB_SPIRAL_UP,
-        CHOP_SPIRAL_DOWN,
-        CHOP_GROUND,
+        CHOP,
         COLLECT_DROPS,
         RETURN_HOME
     }
@@ -96,9 +89,6 @@ public class SwierkModClient implements ClientModInitializer {
     private static int collectTimerTicks = 0;
     private static int returnTimerTicks = 0;
     private static int climbTicks = 0;
-    private static int spiralStep = 0;
-    private static int spiralStartOffset = 0;
-    private static int treeTopY = 0;
     private static BlockPos activeDigPos = null;
     private static final Deque<BlockPos> chopQueue = new ArrayDeque<>();
 
@@ -132,9 +122,6 @@ public class SwierkModClient implements ClientModInitializer {
                 collectTimerTicks = 0;
                 returnTimerTicks = 0;
                 climbTicks = 0;
-                spiralStep = 0;
-                spiralStartOffset = 0;
-                treeTopY = 0;
                 chopQueue.clear();
                 activeDigPos = null;
                 phase = Phase.FIND_SAPLING;
@@ -203,7 +190,9 @@ public class SwierkModClient implements ClientModInitializer {
                 // Usuń przeszkadzające liście lub niską trawę w miejscu sadzonki
                 if (!state.isAir() && !state.isReplaceable()) {
                     if (state.isOf(Blocks.SPRUCE_LEAVES)) {
-                        mineBlock(client, player, target);
+                        lookAt(player, Vec3d.ofCenter(target));
+                        client.interactionManager.updateBlockBreakingProgress(target, Direction.UP);
+                        player.swingHand(Hand.MAIN_HAND);
                         return;
                     }
                     currentCellIdx++;
@@ -309,169 +298,71 @@ public class SwierkModClient implements ClientModInitializer {
                     stopBot(client, "Brak sprawnej siekiery w EQ (zapas wyr. > " + MIN_AXE_DURABILITY + ").");
                     return;
                 }
-                treeTopY = findTreeTopY(world, plotOrigin);
-                if (treeTopY < plotOrigin.getY()) {
+                scanTreeLogs(world, plotOrigin);
+                if (chopQueue.isEmpty()) {
                     startCollectOrNext(client);
                     return;
                 }
                 climbTicks = 0;
-                spiralStep = 0;
-                spiralStartOffset = findNearestCornerIndex(player, plotOrigin);
-                activeDigPos = null;
-                if (AUTO_CLIMB_TRUNK) {
-                    sendActionBar(client, "Buduję spiralne schodki w górę do Y=" + treeTopY + "...");
-                    phase = Phase.CLIMB_SPIRAL_UP;
-                } else {
-                    scanTreeLogsTopDown(world, plotOrigin, false);
-                    sendActionBar(client, "Ścinam dostępne pnie z ziemi (" + chopQueue.size() + ")...");
-                    phase = Phase.CHOP_GROUND;
-                }
+                sendActionBar(client, "Ścinam świerk (" + chopQueue.size() + " bloków pnia)...");
+                phase = Phase.CHOP;
             }
 
-            case CLIMB_SPIRAL_UP -> {
+            case CHOP -> {
                 if (!equipBestAxe(client)) {
                     stopBot(client, "Siekiera bliska zniszczenia — zatrzymano.");
                     return;
                 }
 
-                int baseY = plotOrigin.getY();
-                int targetFeetY = baseY + spiralStep;
-
-                // Gdy osiągnęliśmy czubek drzewa (albo wyżej nie ma już pni), przejdź do ścinania z góry w dół!
-                if (targetFeetY > treeTopY || !hasAnyLogAtOrAbove(world, plotOrigin, targetFeetY)) {
-                    resetMovementKeys(client);
-                    stopMining(client);
-                    scanTreeLogsTopDown(world, plotOrigin, true);
-                    if (chopQueue.isEmpty()) {
-                        startCollectOrNext(client);
-                    } else {
-                        sendActionBar(client, "Na szczycie! Ścinam wszystko w dół (" + chopQueue.size() + " pni)...");
-                        phase = Phase.CHOP_SPIRAL_DOWN;
-                    }
-                    return;
-                }
-
-                // Zaczynamy od najbliższego narożnika pnia i idziemy spiralnie wokół 2x2
-                int[] corner = SPIRAL_RING[(spiralStartOffset + spiralStep) % 4];
-                BlockPos stepStandSpot = new BlockPos(
-                        plotOrigin.getX() + corner[0],
-                        targetFeetY,
-                        plotOrigin.getZ() + corner[1]
-                );
-
-                // Zostawiamy blok pod stopami (targetFeetY - 1), a nad schodkiem wykopujemy 4 bloki miejsca,
-                // żeby gracz NIE uderzał głową w sufit przy wyskakiwaniu na kolejny schodek!
-                BlockPos blocking = findFirstClearableBlock(world, stepStandSpot, 4);
-                if (blocking != null) {
-                    double digDist = player.getEyePos().distanceTo(Vec3d.ofCenter(blocking));
-                    if (digDist > 4.4) {
-                        stopMining(client);
-                        walkToward(client, player, Vec3d.ofBottomCenter(stepStandSpot), false);
-                        climbTicks++;
-                        if (climbTicks > 120) {
-                            resetMovementKeys(client);
-                            stopMining(client);
-                            climbTicks = 0;
-                            scanTreeLogsTopDown(world, plotOrigin, true);
-                            phase = chopQueue.isEmpty() ? Phase.COLLECT_DROPS : Phase.CHOP_SPIRAL_DOWN;
-                        }
-                        return;
-                    }
-                    resetMovementKeys(client);
-                    climbTicks = 0;
-                    mineBlock(client, player, blocking);
-                    sendActionBar(client, "Schodki w górę: " + spiralStep + "/" + (treeTopY - baseY));
-                    return;
-                }
-
-                stopMining(client);
-
-                // Przejdź i wskocz na wykopany schodek — przejdź dalej dopiero gdy pewnie wylądujesz!
-                Vec3d destCenter = Vec3d.ofBottomCenter(stepStandSpot);
-                double dx = destCenter.x - player.getX();
-                double dz = destCenter.z - player.getZ();
-                double distXZ = Math.sqrt(dx * dx + dz * dz);
-
-                boolean landedOnStep = distXZ <= 0.48
-                        && player.isOnGround()
-                        && player.getY() >= targetFeetY - 0.1
-                        && player.getY() <= targetFeetY + 0.35;
-
-                if (landedOnStep) {
-                    resetMovementKeys(client);
-                    climbTicks = 0;
-                    spiralStep++;
-                    cooldownTicks = 2;
-                    return;
-                }
-
-                climbTicks++;
-                if (climbTicks > 120) {
-                    // Zabezpieczenie przed utknięciem — zacznij ścinać to, co zostało z góry w dół
-                    resetMovementKeys(client);
-                    stopMining(client);
-                    climbTicks = 0;
-                    scanTreeLogsTopDown(world, plotOrigin, true);
-                    phase = chopQueue.isEmpty() ? Phase.COLLECT_DROPS : Phase.CHOP_SPIRAL_DOWN;
-                    return;
-                }
-
-                boolean needJump = targetFeetY > player.getY() + 0.15;
-                walkToward(client, player, destCenter, needJump);
-            }
-
-            case CHOP_SPIRAL_DOWN -> {
-                if (!equipBestAxe(client)) {
-                    stopBot(client, "Siekiera bliska zniszczenia — zatrzymano.");
-                    return;
-                }
-
-                // Wybierz kolejny blok z najwyższej pozostałej warstwy (najpierw boki, na końcu blok pod stopami!)
-                BlockPos target = pickNextTopDownLog(world, player, plotOrigin);
-                if (target == null) {
-                    resetMovementKeys(client);
-                    activeDigPos = null;
-                    sendActionBar(client, COLLECT_DROPS
-                            ? "Cały świerk ścięty! Zbieram sadzonki i drewno..."
-                            : "Cały świerk ścięty!");
-                    startCollectOrNext(client);
-                    return;
-                }
-
-                double dist = player.getEyePos().distanceTo(Vec3d.ofCenter(target));
-                if (dist > 4.4) {
-                    stopMining(client);
-                    walkToward(client, player, Vec3d.ofCenter(target), false);
-                    return;
-                }
-
-                resetMovementKeys(client);
-                mineBlock(client, player, target);
-                sendActionBar(client, "Ścinam w dół — zostało " + chopQueue.size() + " pni (Y=" + target.getY() + ").");
-            }
-
-            case CHOP_GROUND -> {
-                if (!equipBestAxe(client)) {
-                    stopBot(client, "Siekiera bliska zniszczenia — zatrzymano.");
-                    return;
-                }
+                // Usuń ze szczytu kolejki bloki już ścięte
                 while (!chopQueue.isEmpty() && !world.getBlockState(chopQueue.peekFirst()).isOf(Blocks.SPRUCE_LOG)) {
                     chopQueue.pollFirst();
                 }
+
                 if (chopQueue.isEmpty()) {
                     resetMovementKeys(client);
-                    stopMining(client);
+                    activeDigPos = null;
+                    sendActionBar(client, COLLECT_DROPS
+                            ? "Pień ścięty — zbieram sadzonki i drewno..."
+                            : "Świerk ścięty!");
                     startCollectOrNext(client);
                     return;
                 }
-                BlockPos target = chopQueue.peekFirst();
-                if (player.getEyePos().distanceTo(Vec3d.ofCenter(target)) > 4.4) {
-                    stopMining(client);
-                    chopQueue.pollFirst();
+
+                BlockPos target = activeDigPos;
+                if (target == null || !world.getBlockState(target).isOf(Blocks.SPRUCE_LOG)) {
+                    target = chopQueue.peekFirst();
+                    activeDigPos = target;
+                }
+
+                double dist = player.getEyePos().distanceTo(Vec3d.ofCenter(target));
+                if (dist > 4.6) {
+                    if (!AUTO_CLIMB_TRUNK) {
+                        // Pomiń niedosiężne bloki, jeśli wspinanie jest wyłączone
+                        chopQueue.pollFirst();
+                        activeDigPos = null;
+                        return;
+                    }
+                    // Podejdź pod pień i podskocz (wchodzenie po schodkach wyciętych w pniu 2x2)
+                    climbTicks++;
+                    if (climbTicks > 140) {
+                        // Zabezpieczenie przed utknięciem na niedostępnym bloku
+                        chopQueue.pollFirst();
+                        activeDigPos = null;
+                        climbTicks = 0;
+                        return;
+                    }
+                    boolean shouldJump = target.getY() > player.getBlockY();
+                    walkToward(client, player, Vec3d.ofCenter(target), shouldJump);
                     return;
                 }
+
+                climbTicks = 0;
                 resetMovementKeys(client);
-                mineBlock(client, player, target);
+                lookAt(player, Vec3d.ofCenter(target));
+                client.interactionManager.updateBlockBreakingProgress(target, Direction.NORTH);
+                player.swingHand(Hand.MAIN_HAND);
+                sendActionBar(client, "Ścinam pień — zostało " + chopQueue.size() + " bloków.");
             }
 
             case COLLECT_DROPS -> {
@@ -606,148 +497,45 @@ public class SwierkModClient implements ClientModInitializer {
                 || state.isOf(Blocks.MUD);
     }
 
-    private int findTreeTopY(ClientWorld world, BlockPos plotOrigin) {
-        int baseY = plotOrigin.getY();
-        int topY = baseY - 1;
-        for (int dy = 0; dy <= MAX_TREE_HEIGHT; dy++) {
-            int y = baseY + dy;
-            boolean foundOnLayer = false;
-            for (int[] cell : SAPLING_CELLS) {
-                BlockPos p = new BlockPos(plotOrigin.getX() + cell[0], y, plotOrigin.getZ() + cell[1]);
-                if (world.getBlockState(p).isOf(Blocks.SPRUCE_LOG)) {
-                    foundOnLayer = true;
-                    break;
-                }
-            }
-            if (foundOnLayer) {
-                topY = y;
-            }
-        }
-        return topY;
-    }
-
-    private boolean hasAnyLogAtOrAbove(ClientWorld world, BlockPos plotOrigin, int minY) {
-        for (int y = minY; y <= treeTopY; y++) {
-            for (int[] cell : SAPLING_CELLS) {
-                BlockPos p = new BlockPos(plotOrigin.getX() + cell[0], y, plotOrigin.getZ() + cell[1]);
-                if (world.getBlockState(p).isOf(Blocks.SPRUCE_LOG)) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private int findNearestCornerIndex(ClientPlayerEntity player, BlockPos plotOrigin) {
-        int bestIdx = 0;
-        double bestDist = Double.MAX_VALUE;
-        for (int i = 0; i < SPIRAL_RING.length; i++) {
-            int[] c = SPIRAL_RING[i];
-            Vec3d center = Vec3d.ofBottomCenter(plotOrigin.add(c[0], 0, c[1]));
-            double d = player.squaredDistanceTo(center);
-            if (d < bestDist) {
-                bestDist = d;
-                bestIdx = i;
-            }
-        }
-        return bestIdx;
-    }
-
-    private BlockPos findFirstClearableBlock(ClientWorld world, BlockPos feetPos, int height) {
-        for (int dy = 0; dy < height; dy++) {
-            BlockPos p = feetPos.up(dy);
-            BlockState state = world.getBlockState(p);
-            if (state.isOf(Blocks.SPRUCE_LOG) || state.isOf(Blocks.SPRUCE_LEAVES) || state.isOf(Blocks.SNOW)) {
-                return p;
-            }
-        }
-        return null;
-    }
-
-    private void mineBlock(MinecraftClient client, ClientPlayerEntity player, BlockPos pos) {
-        if (client.interactionManager == null) return;
-        Direction face = getBestHitFace(player, pos);
-        lookAt(player, Vec3d.ofCenter(pos));
-        if (!pos.equals(activeDigPos)) {
-            client.interactionManager.cancelBlockBreaking();
-            activeDigPos = pos;
-            client.interactionManager.attackBlock(pos, face);
-        }
-        client.interactionManager.updateBlockBreakingProgress(pos, face);
-        player.swingHand(Hand.MAIN_HAND);
-    }
-
-    private void stopMining(MinecraftClient client) {
-        if (activeDigPos != null && client.interactionManager != null) {
-            client.interactionManager.cancelBlockBreaking();
-        }
-        activeDigPos = null;
-    }
-
-    private Direction getBestHitFace(ClientPlayerEntity player, BlockPos pos) {
-        Vec3d eyes = player.getEyePos();
-        Vec3d center = Vec3d.ofCenter(pos);
-        double dx = eyes.x - center.x;
-        double dy = eyes.y - center.y;
-        double dz = eyes.z - center.z;
-        double adx = Math.abs(dx);
-        double ady = Math.abs(dy);
-        double adz = Math.abs(dz);
-        if (ady >= adx && ady >= adz) {
-            return dy > 0 ? Direction.UP : Direction.DOWN;
-        }
-        if (adx >= adz) {
-            return dx > 0 ? Direction.EAST : Direction.WEST;
-        }
-        return dz > 0 ? Direction.SOUTH : Direction.NORTH;
-    }
-
-    private void scanTreeLogsTopDown(ClientWorld world, BlockPos plotOrigin, boolean topDown) {
+    private void scanTreeLogs(ClientWorld world, BlockPos plotOrigin) {
         chopQueue.clear();
+        Set<BlockPos> visited = new HashSet<>();
+        Deque<BlockPos> bfs = new ArrayDeque<>();
         List<BlockPos> found = new ArrayList<>();
-        int baseY = plotOrigin.getY();
 
-        for (int dy = 0; dy <= MAX_TREE_HEIGHT; dy++) {
-            int y = baseY + dy;
-            for (int[] cell : SAPLING_CELLS) {
-                BlockPos p = new BlockPos(plotOrigin.getX() + cell[0], y, plotOrigin.getZ() + cell[1]);
-                if (world.getBlockState(p).isOf(Blocks.SPRUCE_LOG)) {
-                    found.add(p);
+        for (int[] cell : SAPLING_CELLS) {
+            BlockPos start = plotOrigin.add(cell[0], 0, cell[1]);
+            if (world.getBlockState(start).isOf(Blocks.SPRUCE_LOG)) {
+                visited.add(start);
+                bfs.add(start);
+            }
+        }
+
+        while (!bfs.isEmpty() && found.size() < 240) {
+            BlockPos cur = bfs.pollFirst();
+            if (cur.getY() - plotOrigin.getY() > MAX_TREE_HEIGHT) continue;
+            found.add(cur);
+
+            for (Direction dir : Direction.values()) {
+                BlockPos next = cur.offset(dir);
+                if (visited.contains(next)) continue;
+                if (Math.abs(next.getX() - plotOrigin.getX()) > 2
+                        || Math.abs(next.getZ() - plotOrigin.getZ()) > 2
+                        || next.getY() < plotOrigin.getY()) {
+                    continue;
+                }
+                if (world.getBlockState(next).isOf(Blocks.SPRUCE_LOG)) {
+                    visited.add(next);
+                    bfs.add(next);
                 }
             }
         }
 
-        if (topDown) {
-            found.sort(Comparator.comparingInt(BlockPos::getY).reversed()
-                    .thenComparingInt(BlockPos::getX)
-                    .thenComparingInt(BlockPos::getZ));
-        } else {
-            found.sort(Comparator.comparingInt(BlockPos::getY)
-                    .thenComparingInt(BlockPos::getX)
-                    .thenComparingInt(BlockPos::getZ));
-        }
+        // Układ spiralny warstwa po warstwie od dołu do czubka
+        found.sort(Comparator.comparingInt(BlockPos::getY)
+                .thenComparingInt(pos -> (pos.getY() % 2 == 0) ? pos.getX() : -pos.getX())
+                .thenComparingInt(BlockPos::getZ));
         chopQueue.addAll(found);
-    }
-
-    private BlockPos pickNextTopDownLog(ClientWorld world, ClientPlayerEntity player, BlockPos plotOrigin) {
-        // Wyczyść z kolejki bloki, które zostały już wykopane
-        chopQueue.removeIf(pos -> !world.getBlockState(pos).isOf(Blocks.SPRUCE_LOG));
-        if (chopQueue.isEmpty()) return null;
-
-        int highestY = chopQueue.stream().mapToInt(BlockPos::getY).max().orElse(plotOrigin.getY());
-        BlockPos playerPos = player.getBlockPos();
-
-        // Na najwyższej warstwie najpierw ścinamy sąsiednie 3 pnie, a blok pod stopami gracza jako OSTATNI!
-        BlockPos underFoot = null;
-        for (BlockPos pos : chopQueue) {
-            if (pos.getY() != highestY) continue;
-            if (pos.getX() == playerPos.getX() && pos.getZ() == playerPos.getZ()) {
-                underFoot = pos;
-            } else {
-                return pos;
-            }
-        }
-        return underFoot != null ? underFoot : chopQueue.peekFirst();
     }
 
     private ItemEntity findNearestSpruceDrop(ClientWorld world, ClientPlayerEntity player, BlockPos center) {
