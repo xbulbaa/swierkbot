@@ -1,0 +1,10 @@
+SwierkBot - Minecraft Java 1.21.1 (Fabric)
+Układ: 2x2 | Klawisz Start/Stop: G
+
+1. Wejdz na https://github.com/FabricMC/fabric-example-mod
+2. Kliknij "Use this template" -> "Create a new repository"
+3. Przeciagnij rozpakowane foldery z tego ZIP-a do swojego repozytorium (Upload files -> Commit changes)
+4. Usun stare pliki ExampleMod*.java w folderze src
+5. Wejdz w zakladke "Actions" -> poczekaj 1-2 min na zielony znaczek -> pobierz gotowy .jar z sekcji "Artifacts"
+6. Wrzuc .jar razem z Fabric API do folderu .minecraft/mods i odpal Minecraft Java (Fabric 1.21.1)
+7. W grze wez sadzonki swierku, maczke kostna i siekiere, stan przed ziemia/podzolem i nacisnij G
