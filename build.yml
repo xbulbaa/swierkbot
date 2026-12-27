@@ -2,7 +2,6 @@ name: Build SwierkBot
 
 on:
   push:
-    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
@@ -18,6 +17,7 @@ jobs:
         with:
           java-version: '21'
           distribution: 'temurin'
+          cache: 'gradle'
 
       - name: Usuń pozostałe pliki szablonu ExampleMod
         run: |
@@ -26,6 +26,65 @@ jobs:
 
       - name: Nadaj uprawnienia dla gradlew
         run: chmod +x gradlew
+
+      - name: Przekieruj Maven Central na mirror Google (omija błąd 429)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat << 'EOF' > ~/.gradle/init.d/maven-mirror.gradle
+          def mirrorUrl = new URI('https://maven-central.storage-download.googleapis.com/maven2/')
+          def rewriteUrl = { u ->
+              def str = u?.toString() ?: ''
+              return (str.contains('repo.maven.apache.org') || str.contains('repo1.maven.org')) ? mirrorUrl : null
+          }
+          def rewriteRepo = { repo ->
+              if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
+                  def replacement = rewriteUrl(repo.url)
+                  if (replacement != null) {
+                      println "SwierkBot mirror: ${repo.url} -> ${replacement}"
+                      repo.setUrl(replacement)
+                  }
+                  def newArtifacts = []
+                  def changed = false
+                  repo.artifactUrls.each { au ->
+                      def r = rewriteUrl(au)
+                      if (r != null) {
+                          newArtifacts.add(r)
+                          changed = true
+                      } else {
+                          newArtifacts.add(au)
+                      }
+                  }
+                  if (changed) {
+                      repo.setArtifactUrls(newArtifacts)
+                  }
+              }
+          }
+          def rewriteAll = { repos ->
+              new ArrayList(repos).each { repo -> rewriteRepo(repo) }
+          }
+          gradle.beforeSettings { s ->
+              s.pluginManagement.repositories.all { repo -> rewriteRepo(repo) }
+              s.dependencyResolutionManagement.repositories.all { repo -> rewriteRepo(repo) }
+          }
+          gradle.settingsEvaluated { s ->
+              rewriteAll(s.pluginManagement.repositories)
+              rewriteAll(s.dependencyResolutionManagement.repositories)
+          }
+          gradle.allprojects { p ->
+              p.buildscript.repositories.all { repo -> rewriteRepo(repo) }
+              p.repositories.all { repo -> rewriteRepo(repo) }
+              p.afterEvaluate {
+                  rewriteAll(p.buildscript.repositories)
+                  rewriteAll(p.repositories)
+              }
+          }
+          gradle.projectsEvaluated { g ->
+              g.allprojects { p ->
+                  rewriteAll(p.buildscript.repositories)
+                  rewriteAll(p.repositories)
+              }
+          }
+          EOF
 
       - name: Zbuduj mod (.jar) dla Minecraft Java 1.21.8
         run: ./gradlew build --no-daemon
