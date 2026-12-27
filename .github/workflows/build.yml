@@ -2,7 +2,6 @@ name: Build SwierkBot
 
 on:
   push:
-    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
@@ -33,27 +32,57 @@ jobs:
           mkdir -p ~/.gradle/init.d
           cat << 'EOF' > ~/.gradle/init.d/maven-mirror.gradle
           def mirrorUrl = new URI('https://maven-central.storage-download.googleapis.com/maven2/')
-          def rewriteRepos = { repos ->
-              repos.all { repo ->
-                  if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
-                      def u = repo.url?.toString() ?: ''
-                      if (u.contains('repo.maven.apache.org') || u.contains('repo1.maven.org')) {
-                          repo.url = mirrorUrl
+          def rewriteUrl = { u ->
+              def str = u?.toString() ?: ''
+              return (str.contains('repo.maven.apache.org') || str.contains('repo1.maven.org')) ? mirrorUrl : null
+          }
+          def rewriteRepo = { repo ->
+              if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
+                  def replacement = rewriteUrl(repo.url)
+                  if (replacement != null) {
+                      println "SwierkBot mirror: ${repo.url} -> ${replacement}"
+                      repo.setUrl(replacement)
+                  }
+                  def newArtifacts = []
+                  def changed = false
+                  repo.artifactUrls.each { au ->
+                      def r = rewriteUrl(au)
+                      if (r != null) {
+                          newArtifacts.add(r)
+                          changed = true
+                      } else {
+                          newArtifacts.add(au)
                       }
+                  }
+                  if (changed) {
+                      repo.setArtifactUrls(newArtifacts)
                   }
               }
           }
+          def rewriteAll = { repos ->
+              new ArrayList(repos).each { repo -> rewriteRepo(repo) }
+          }
           gradle.beforeSettings { s ->
-              rewriteRepos(s.pluginManagement.repositories)
-              rewriteRepos(s.dependencyResolutionManagement.repositories)
+              s.pluginManagement.repositories.all { repo -> rewriteRepo(repo) }
+              s.dependencyResolutionManagement.repositories.all { repo -> rewriteRepo(repo) }
           }
           gradle.settingsEvaluated { s ->
-              rewriteRepos(s.pluginManagement.repositories)
-              rewriteRepos(s.dependencyResolutionManagement.repositories)
+              rewriteAll(s.pluginManagement.repositories)
+              rewriteAll(s.dependencyResolutionManagement.repositories)
           }
           gradle.allprojects { p ->
-              rewriteRepos(p.buildscript.repositories)
-              rewriteRepos(p.repositories)
+              p.buildscript.repositories.all { repo -> rewriteRepo(repo) }
+              p.repositories.all { repo -> rewriteRepo(repo) }
+              p.afterEvaluate {
+                  rewriteAll(p.buildscript.repositories)
+                  rewriteAll(p.repositories)
+              }
+          }
+          gradle.projectsEvaluated { g ->
+              g.allprojects { p ->
+                  rewriteAll(p.buildscript.repositories)
+                  rewriteAll(p.repositories)
+              }
           }
           EOF
 
