@@ -19,16 +19,21 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
 
+      - name: Usuń pozostałe pliki szablonu ExampleMod
+        run: |
+          rm -rf src/main/java/com/example src/client/java/com/example
+          rm -f src/main/resources/*.mixins.json src/client/resources/*.mixins.json
+
       - name: Nadaj uprawnienia dla gradlew
         run: chmod +x gradlew
 
-      - name: Zbuduj mod (.jar) dla Minecraft Java 1.21.1
+      - name: Zbuduj mod (.jar) dla Minecraft Java 1.21.8
         run: ./gradlew build --no-daemon
 
       - name: Udostępnij gotowy plik .jar do pobrania
         uses: actions/upload-artifact@v4
         with:
-          name: swierkbot-1.21.1-jar
+          name: swierkbot-1.21.8-jar
           path: |
             build/libs/*.jar
             !build/libs/*-sources.jar

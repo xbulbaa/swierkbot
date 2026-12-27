@@ -12,10 +12,10 @@ import net.minecraft.client.util.InputUtil;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.ItemEntity;
-import net.minecraft.item.AxeItem;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
@@ -29,9 +29,9 @@ import org.lwjgl.glfw.GLFW;
 import java.util.*;
 
 /**
- * ŚwierkBot — Mod kliencki Fabric dla Minecraft Java Edition (1.21.1)
+ * ŚwierkBot — Mod kliencki Fabric dla Minecraft Java Edition (1.21.8)
  * Układ sadzenia: 2x2 (4 sadzonki = wielki świerk)
- * Klawisz włączania/wyłączania: G (działa bez LAN)
+ * Klawisz włączania/wyłączania: F6 (działa bez LAN)
  *
  * Funkcje:
  *  1. Zatrzymuje się, gdy zabraknie miejsca w EQ (opcja STOP_ON_FULL_INVENTORY)
@@ -64,6 +64,11 @@ public class SwierkModClient implements ClientModInitializer {
             {0, 0}, {1, 0}, {0, 1}, {1, 1}
     };
 
+    // Kolejnosc naroznikow w pniu 2x2 tworzaca spiralne schodki (zgodna ze wskazowkami zegara)
+    private static final int[][] SPIRAL_RING = {
+            {0, 0}, {1, 0}, {1, 1}, {0, 1}
+    };
+
     private enum Phase {
         IDLE,
         FIND_SAPLING,
@@ -71,7 +76,9 @@ public class SwierkModClient implements ClientModInitializer {
         BONEMEAL,
         WAIT_GROWTH,
         FIND_AXE,
-        CHOP,
+        CLIMB_SPIRAL_UP,
+        CHOP_SPIRAL_DOWN,
+        CHOP_GROUND,
         COLLECT_DROPS,
         RETURN_HOME
     }
@@ -89,6 +96,8 @@ public class SwierkModClient implements ClientModInitializer {
     private static int collectTimerTicks = 0;
     private static int returnTimerTicks = 0;
     private static int climbTicks = 0;
+    private static int spiralStep = 0;
+    private static int treeTopY = 0;
     private static BlockPos activeDigPos = null;
     private static final Deque<BlockPos> chopQueue = new ArrayDeque<>();
 
@@ -97,7 +106,7 @@ public class SwierkModClient implements ClientModInitializer {
         toggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.swierkbot.toggle",
                 InputUtil.Type.KEYSYM,
-                GLFW.GLFW_KEY_G,
+                GLFW.GLFW_KEY_F6,
                 "category.swierkbot"
         ));
 
@@ -122,6 +131,8 @@ public class SwierkModClient implements ClientModInitializer {
                 collectTimerTicks = 0;
                 returnTimerTicks = 0;
                 climbTicks = 0;
+                spiralStep = 0;
+                treeTopY = 0;
                 chopQueue.clear();
                 activeDigPos = null;
                 phase = Phase.FIND_SAPLING;
@@ -298,71 +309,148 @@ public class SwierkModClient implements ClientModInitializer {
                     stopBot(client, "Brak sprawnej siekiery w EQ (zapas wyr. > " + MIN_AXE_DURABILITY + ").");
                     return;
                 }
-                scanTreeLogs(world, plotOrigin);
-                if (chopQueue.isEmpty()) {
+                treeTopY = findTreeTopY(world, plotOrigin);
+                if (treeTopY < plotOrigin.getY()) {
                     startCollectOrNext(client);
                     return;
                 }
                 climbTicks = 0;
-                sendActionBar(client, "Ścinam świerk (" + chopQueue.size() + " bloków pnia)...");
-                phase = Phase.CHOP;
+                spiralStep = 0;
+                activeDigPos = null;
+                if (AUTO_CLIMB_TRUNK) {
+                    sendActionBar(client, "Buduję spiralne schodki w górę do Y=" + treeTopY + "...");
+                    phase = Phase.CLIMB_SPIRAL_UP;
+                } else {
+                    scanTreeLogsTopDown(world, plotOrigin, false);
+                    sendActionBar(client, "Ścinam dostępne pnie z ziemi (" + chopQueue.size() + ")...");
+                    phase = Phase.CHOP_GROUND;
+                }
             }
 
-            case CHOP -> {
+            case CLIMB_SPIRAL_UP -> {
                 if (!equipBestAxe(client)) {
                     stopBot(client, "Siekiera bliska zniszczenia — zatrzymano.");
                     return;
                 }
 
-                // Usuń ze szczytu kolejki bloki już ścięte
-                while (!chopQueue.isEmpty() && !world.getBlockState(chopQueue.peekFirst()).isOf(Blocks.SPRUCE_LOG)) {
-                    chopQueue.pollFirst();
+                int baseY = plotOrigin.getY();
+                int targetFeetY = baseY + spiralStep;
+
+                // Gdy osiągnęliśmy czubek drzewa (albo wyżej nie ma już pni), przejdź do ścinania z góry w dół!
+                if (targetFeetY > treeTopY || !hasAnyLogAtOrAbove(world, plotOrigin, targetFeetY)) {
+                    resetMovementKeys(client);
+                    activeDigPos = null;
+                    scanTreeLogsTopDown(world, plotOrigin, true);
+                    if (chopQueue.isEmpty()) {
+                        startCollectOrNext(client);
+                    } else {
+                        sendActionBar(client, "Na szczycie! Ścinam wszystko w dół (" + chopQueue.size() + " pni)...");
+                        phase = Phase.CHOP_SPIRAL_DOWN;
+                    }
+                    return;
                 }
 
-                if (chopQueue.isEmpty()) {
+                int[] corner = SPIRAL_RING[spiralStep % 4];
+                BlockPos stepStandSpot = new BlockPos(
+                        plotOrigin.getX() + corner[0],
+                        targetFeetY,
+                        plotOrigin.getZ() + corner[1]
+                );
+
+                // Najpierw wykop 3 bloki miejsca nad schodkiem (zostawiajac blok pod stopami: targetFeetY - 1!)
+                BlockPos blocking = findFirstClearableBlock(world, stepStandSpot, 3);
+                if (blocking != null) {
+                    resetMovementKeys(client);
+                    climbTicks = 0;
+                    lookAt(player, Vec3d.ofCenter(blocking));
+                    client.interactionManager.updateBlockBreakingProgress(blocking, Direction.NORTH);
+                    player.swingHand(Hand.MAIN_HAND);
+                    sendActionBar(client, "Schodki w górę: " + spiralStep + "/" + (treeTopY - baseY));
+                    return;
+                }
+
+                // Przejdź i wskocz na wykopany schodek
+                Vec3d destCenter = Vec3d.ofBottomCenter(stepStandSpot);
+                double dx = destCenter.x - player.getX();
+                double dz = destCenter.z - player.getZ();
+                double distXZ = Math.sqrt(dx * dx + dz * dz);
+
+                if (distXZ <= 0.62 && player.getY() >= targetFeetY - 0.15) {
+                    resetMovementKeys(client);
+                    climbTicks = 0;
+                    spiralStep++;
+                    cooldownTicks = 2;
+                    return;
+                }
+
+                climbTicks++;
+                if (climbTicks > 90) {
+                    // Zabezpieczenie przed utknieciem — zacznij scinac to co zostalo z gory w dol
+                    resetMovementKeys(client);
+                    climbTicks = 0;
+                    scanTreeLogsTopDown(world, plotOrigin, true);
+                    phase = chopQueue.isEmpty() ? Phase.COLLECT_DROPS : Phase.CHOP_SPIRAL_DOWN;
+                    return;
+                }
+
+                boolean needJump = targetFeetY > player.getY() + 0.25;
+                walkToward(client, player, destCenter, needJump);
+            }
+
+            case CHOP_SPIRAL_DOWN -> {
+                if (!equipBestAxe(client)) {
+                    stopBot(client, "Siekiera bliska zniszczenia — zatrzymano.");
+                    return;
+                }
+
+                // Wybierz kolejny blok z najwyższej pozostałej warstwy (najpierw boki, na końcu blok pod stopami!)
+                BlockPos target = pickNextTopDownLog(world, player, plotOrigin);
+                if (target == null) {
                     resetMovementKeys(client);
                     activeDigPos = null;
                     sendActionBar(client, COLLECT_DROPS
-                            ? "Pień ścięty — zbieram sadzonki i drewno..."
-                            : "Świerk ścięty!");
+                            ? "Cały świerk ścięty! Zbieram sadzonki i drewno..."
+                            : "Cały świerk ścięty!");
                     startCollectOrNext(client);
                     return;
                 }
 
-                BlockPos target = activeDigPos;
-                if (target == null || !world.getBlockState(target).isOf(Blocks.SPRUCE_LOG)) {
-                    target = chopQueue.peekFirst();
-                    activeDigPos = target;
-                }
-
                 double dist = player.getEyePos().distanceTo(Vec3d.ofCenter(target));
                 if (dist > 4.6) {
-                    if (!AUTO_CLIMB_TRUNK) {
-                        // Pomiń niedosiężne bloki, jeśli wspinanie jest wyłączone
-                        chopQueue.pollFirst();
-                        activeDigPos = null;
-                        return;
-                    }
-                    // Podejdź pod pień i podskocz (wchodzenie po schodkach wyciętych w pniu 2x2)
-                    climbTicks++;
-                    if (climbTicks > 140) {
-                        // Zabezpieczenie przed utknięciem na niedostępnym bloku
-                        chopQueue.pollFirst();
-                        activeDigPos = null;
-                        climbTicks = 0;
-                        return;
-                    }
-                    boolean shouldJump = target.getY() > player.getBlockY();
-                    walkToward(client, player, Vec3d.ofCenter(target), shouldJump);
+                    walkToward(client, player, Vec3d.ofCenter(target), false);
                     return;
                 }
 
-                climbTicks = 0;
+                resetMovementKeys(client);
+                lookAt(player, Vec3d.ofCenter(target));
+                client.interactionManager.updateBlockBreakingProgress(target, Direction.UP);
+                player.swingHand(Hand.MAIN_HAND);
+                sendActionBar(client, "Ścinam w dół — zostało " + chopQueue.size() + " pni (Y=" + target.getY() + ").");
+            }
+
+            case CHOP_GROUND -> {
+                if (!equipBestAxe(client)) {
+                    stopBot(client, "Siekiera bliska zniszczenia — zatrzymano.");
+                    return;
+                }
+                while (!chopQueue.isEmpty() && !world.getBlockState(chopQueue.peekFirst()).isOf(Blocks.SPRUCE_LOG)) {
+                    chopQueue.pollFirst();
+                }
+                if (chopQueue.isEmpty()) {
+                    resetMovementKeys(client);
+                    activeDigPos = null;
+                    startCollectOrNext(client);
+                    return;
+                }
+                BlockPos target = chopQueue.peekFirst();
+                if (player.getEyePos().distanceTo(Vec3d.ofCenter(target)) > 4.6) {
+                    chopQueue.pollFirst();
+                    return;
+                }
                 resetMovementKeys(client);
                 lookAt(player, Vec3d.ofCenter(target));
                 client.interactionManager.updateBlockBreakingProgress(target, Direction.NORTH);
                 player.swingHand(Hand.MAIN_HAND);
-                sendActionBar(client, "Ścinam pień — zostało " + chopQueue.size() + " bloków.");
             }
 
             case COLLECT_DROPS -> {
@@ -497,45 +585,95 @@ public class SwierkModClient implements ClientModInitializer {
                 || state.isOf(Blocks.MUD);
     }
 
-    private void scanTreeLogs(ClientWorld world, BlockPos plotOrigin) {
+    private int findTreeTopY(ClientWorld world, BlockPos plotOrigin) {
+        int baseY = plotOrigin.getY();
+        int topY = baseY - 1;
+        for (int dy = 0; dy <= MAX_TREE_HEIGHT; dy++) {
+            int y = baseY + dy;
+            boolean foundOnLayer = false;
+            for (int[] cell : SAPLING_CELLS) {
+                BlockPos p = new BlockPos(plotOrigin.getX() + cell[0], y, plotOrigin.getZ() + cell[1]);
+                if (world.getBlockState(p).isOf(Blocks.SPRUCE_LOG)) {
+                    foundOnLayer = true;
+                    break;
+                }
+            }
+            if (foundOnLayer) {
+                topY = y;
+            }
+        }
+        return topY;
+    }
+
+    private boolean hasAnyLogAtOrAbove(ClientWorld world, BlockPos plotOrigin, int minY) {
+        for (int y = minY; y <= treeTopY; y++) {
+            for (int[] cell : SAPLING_CELLS) {
+                BlockPos p = new BlockPos(plotOrigin.getX() + cell[0], y, plotOrigin.getZ() + cell[1]);
+                if (world.getBlockState(p).isOf(Blocks.SPRUCE_LOG)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private BlockPos findFirstClearableBlock(ClientWorld world, BlockPos feetPos, int height) {
+        for (int dy = 0; dy < height; dy++) {
+            BlockPos p = feetPos.up(dy);
+            BlockState state = world.getBlockState(p);
+            if (state.isOf(Blocks.SPRUCE_LOG) || state.isOf(Blocks.SPRUCE_LEAVES)) {
+                return p;
+            }
+        }
+        return null;
+    }
+
+    private void scanTreeLogsTopDown(ClientWorld world, BlockPos plotOrigin, boolean topDown) {
         chopQueue.clear();
-        Set<BlockPos> visited = new HashSet<>();
-        Deque<BlockPos> bfs = new ArrayDeque<>();
         List<BlockPos> found = new ArrayList<>();
+        int baseY = plotOrigin.getY();
 
-        for (int[] cell : SAPLING_CELLS) {
-            BlockPos start = plotOrigin.add(cell[0], 0, cell[1]);
-            if (world.getBlockState(start).isOf(Blocks.SPRUCE_LOG)) {
-                visited.add(start);
-                bfs.add(start);
-            }
-        }
-
-        while (!bfs.isEmpty() && found.size() < 240) {
-            BlockPos cur = bfs.pollFirst();
-            if (cur.getY() - plotOrigin.getY() > MAX_TREE_HEIGHT) continue;
-            found.add(cur);
-
-            for (Direction dir : Direction.values()) {
-                BlockPos next = cur.offset(dir);
-                if (visited.contains(next)) continue;
-                if (Math.abs(next.getX() - plotOrigin.getX()) > 2
-                        || Math.abs(next.getZ() - plotOrigin.getZ()) > 2
-                        || next.getY() < plotOrigin.getY()) {
-                    continue;
-                }
-                if (world.getBlockState(next).isOf(Blocks.SPRUCE_LOG)) {
-                    visited.add(next);
-                    bfs.add(next);
+        for (int dy = 0; dy <= MAX_TREE_HEIGHT; dy++) {
+            int y = baseY + dy;
+            for (int[] cell : SAPLING_CELLS) {
+                BlockPos p = new BlockPos(plotOrigin.getX() + cell[0], y, plotOrigin.getZ() + cell[1]);
+                if (world.getBlockState(p).isOf(Blocks.SPRUCE_LOG)) {
+                    found.add(p);
                 }
             }
         }
 
-        // Układ spiralny warstwa po warstwie od dołu do czubka
-        found.sort(Comparator.comparingInt(BlockPos::getY)
-                .thenComparingInt(pos -> (pos.getY() % 2 == 0) ? pos.getX() : -pos.getX())
-                .thenComparingInt(BlockPos::getZ));
+        if (topDown) {
+            found.sort(Comparator.comparingInt(BlockPos::getY).reversed()
+                    .thenComparingInt(BlockPos::getX)
+                    .thenComparingInt(BlockPos::getZ));
+        } else {
+            found.sort(Comparator.comparingInt(BlockPos::getY)
+                    .thenComparingInt(BlockPos::getX)
+                    .thenComparingInt(BlockPos::getZ));
+        }
         chopQueue.addAll(found);
+    }
+
+    private BlockPos pickNextTopDownLog(ClientWorld world, ClientPlayerEntity player, BlockPos plotOrigin) {
+        // Wyczyść z kolejki bloki, które zostały już wykopane
+        chopQueue.removeIf(pos -> !world.getBlockState(pos).isOf(Blocks.SPRUCE_LOG));
+        if (chopQueue.isEmpty()) return null;
+
+        int highestY = chopQueue.stream().mapToInt(BlockPos::getY).max().orElse(plotOrigin.getY());
+        BlockPos playerPos = player.getBlockPos();
+
+        // Na najwyższej warstwie najpierw ścinamy sąsiednie 3 pnie, a blok pod stopami gracza jako OSTATNI!
+        BlockPos underFoot = null;
+        for (BlockPos pos : chopQueue) {
+            if (pos.getY() != highestY) continue;
+            if (pos.getX() == playerPos.getX() && pos.getZ() == playerPos.getZ()) {
+                underFoot = pos;
+            } else {
+                return pos;
+            }
+        }
+        return underFoot != null ? underFoot : chopQueue.peekFirst();
     }
 
     private ItemEntity findNearestSpruceDrop(ClientWorld world, ClientPlayerEntity player, BlockPos center) {
@@ -585,14 +723,14 @@ public class SwierkModClient implements ClientModInitializer {
 
         for (int i = 0; i < 9; i++) {
             if (player.getInventory().getStack(i).isOf(targetItem)) {
-                player.getInventory().selectedSlot = i;
+                player.getInventory().setSelectedSlot(i);
                 return true;
             }
         }
 
         for (int i = 9; i < 36; i++) {
             if (player.getInventory().getStack(i).isOf(targetItem)) {
-                int hotbarSlot = player.getInventory().selectedSlot;
+                int hotbarSlot = player.getInventory().getSelectedSlot();
                 client.interactionManager.clickSlot(
                         player.playerScreenHandler.syncId,
                         i,
@@ -615,7 +753,7 @@ public class SwierkModClient implements ClientModInitializer {
 
         for (int i = 0; i < 36; i++) {
             ItemStack stack = player.getInventory().getStack(i);
-            if (!(stack.getItem() instanceof AxeItem)) continue;
+            if (!stack.isIn(ItemTags.AXES)) continue;
 
             int remaining = stack.isDamageable() ? stack.getMaxDamage() - stack.getDamage() : Integer.MAX_VALUE;
             if (remaining <= MIN_AXE_DURABILITY) continue;
@@ -630,9 +768,9 @@ public class SwierkModClient implements ClientModInitializer {
         if (bestSlot == -1) return false;
 
         if (bestSlot < 9) {
-            player.getInventory().selectedSlot = bestSlot;
+            player.getInventory().setSelectedSlot(bestSlot);
         } else {
-            int hotbarSlot = player.getInventory().selectedSlot;
+            int hotbarSlot = player.getInventory().getSelectedSlot();
             client.interactionManager.clickSlot(
                     player.playerScreenHandler.syncId,
                     bestSlot,

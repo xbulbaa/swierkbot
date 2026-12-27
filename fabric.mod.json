@@ -3,7 +3,7 @@
   "id": "swierkbot",
   "version": "1.0.0",
   "name": "SwierkBot",
-  "description": "Automatyczna farma świerku (2x2) dla Minecraft Java Edition 1.21.1.",
+  "description": "Automatyczna farma świerku (2x2) dla Minecraft Java Edition 1.21.8.",
   "authors": [
     "SwierkBot"
   ],
@@ -14,8 +14,8 @@
     ]
   },
   "depends": {
-    "fabricloader": ">=0.16.10",
-    "minecraft": "~1.21.1",
+    "fabricloader": ">=0.16.14",
+    "minecraft": "~1.21.8",
     "java": ">=21",
     "fabric-api": "*"
   }
