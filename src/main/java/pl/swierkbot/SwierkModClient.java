@@ -359,9 +359,18 @@ public class SwierkModClient implements ClientModInitializer {
                         plotOrigin.getZ() + corner[1]
                 );
 
-                // Zostawiamy blok pod stopami (targetFeetY - 1), a nad schodkiem wykopujemy 4 bloki miejsca,
-                // żeby gracz NIE uderzał głową w sufit przy wyskakiwaniu na kolejny schodek!
-                BlockPos blocking = findFirstClearableBlock(world, stepStandSpot, 4);
+                // Jeśli to kolejny schodek i pod nim nie ma bloku do stanięcia (np. koniec pnia), zacznij ścinać w dół!
+                if (spiralStep > 0 && world.getBlockState(stepStandSpot.down()).isAir()) {
+                    resetMovementKeys(client);
+                    stopMining(client);
+                    scanTreeLogsTopDown(world, plotOrigin, true);
+                    phase = chopQueue.isEmpty() ? Phase.COLLECT_DROPS : Phase.CHOP_SPIRAL_DOWN;
+                    return;
+                }
+
+                // KLUCZOWE: wykopujemy DOKŁADNIE 3 bloki nad schodkiem (dy = 0, 1, 2)!
+                // Blok na dy = 3 MUSI zostać, bo to podłoga kolejnego okrążenia spirali (krok + 4)!
+                BlockPos blocking = findFirstClearableBlock(world, stepStandSpot, 3);
                 if (blocking != null) {
                     double digDist = player.getEyePos().distanceTo(Vec3d.ofCenter(blocking));
                     if (digDist > 4.4) {
