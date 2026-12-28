@@ -64,6 +64,8 @@ public class DiamentModClient implements ClientModInitializer {
     private static final double AUTO_LOGOUT_RADIUS = 15.0;
     private static final int TARGET_TIMEOUT_TICKS = 300; // 15 sekund (20 ticków = 1 s)
     private static final int SKIP_COOLDOWN_TICKS = 200; // 10 sekund przerwy przed ponownym celem
+    private static final int DROP_TIMEOUT_TICKS = 100; // 5 sekund na dojście do itemu
+    private static final int DROP_SKIP_COOLDOWN_TICKS = 200; // 10 sekund przerwy dla nieosiągalnego itemu
     private static final String SELECTED_RESOURCES = "Diament, Szmaragd, Złoto, Żelazo, Miedź, Węgiel, Redstone, Lazuryt, Netheryt, Kwarc";
 
     private static KeyBinding diamondToggleKey;
@@ -75,10 +77,13 @@ public class DiamentModClient implements ClientModInitializer {
     private static BlockPos lockedTarget = null;
     private static BlockPos timedTarget = null;
     private static int targetAttemptTicks = 0;
+    private static UUID timedDropUuid = null;
+    private static int dropAttemptTicks = 0;
     private static BlockPos activeDigPos = null;
     private static final Map<BlockPos, Float> diamondBreakProgress = new HashMap<>();
     private static final Map<BlockPos, Integer> packetStartTicks = new HashMap<>();
     private static final Map<BlockPos, Integer> skippedTargets = new HashMap<>();
+    private static final Map<UUID, Integer> skippedDrops = new HashMap<>();
 
     // Strefa wyznaczona przez gracza komendami /dpos1 i /dpos2
     private static BlockPos zonePos1 = null;
@@ -231,10 +236,13 @@ public class DiamentModClient implements ClientModInitializer {
                 lockedTarget = null;
                 timedTarget = null;
                 targetAttemptTicks = 0;
+                timedDropUuid = null;
+                dropAttemptTicks = 0;
                 activeDigPos = null;
                 diamondBreakProgress.clear();
                 packetStartTicks.clear();
                 skippedTargets.clear();
+                skippedDrops.clear();
                 sendActionBar(client, "DiamentBot START (" + DIAMOND_SPEED_MODE.toUpperCase() + ")"
                         + (hasZone() ? " — strefa aktywna!" : " — brak strefy (/dpos1, /dpos2)"));
             } else {
@@ -258,9 +266,12 @@ public class DiamentModClient implements ClientModInitializer {
         diamondBreakProgress.clear();
         packetStartTicks.clear();
         skippedTargets.clear();
+        skippedDrops.clear();
         lockedTarget = null;
         timedTarget = null;
         targetAttemptTicks = 0;
+        timedDropUuid = null;
+        dropAttemptTicks = 0;
         diamondRunning = false;
         releaseAttackKey(client);
         stopMining(client);
@@ -369,8 +380,11 @@ public class DiamentModClient implements ClientModInitializer {
             }
         }
 
-        // Jeśli nie mamy zablokowanego celu, znajdź najbliższy surowiec w strefie
+        // Jeśli nie mamy zablokowanego celu — najpierw zbierz leżące obok itemy, potem kop następny blok
         if (lockedTarget == null) {
+            if (tryCollectNearbyDrop(client, player, world, Math.max(6.0, DIAMOND_RADIUS))) {
+                return;
+            }
             if (diamondScanCooldown > 0) {
                 diamondScanCooldown--;
                 releaseAttackKey(client);
@@ -461,6 +475,10 @@ public class DiamentModClient implements ClientModInitializer {
             }
         }
 
+        if (diamondBreakProgress.isEmpty() && tryCollectNearbyDrop(client, player, world, Math.max(6.0, DIAMOND_RADIUS))) {
+            return;
+        }
+
         List<BlockPos> targets = findDiamondTargets(world, player);
         if (targets.isEmpty() && diamondBreakProgress.isEmpty()) {
             handleNoDiamondsFound(client, player, world);
@@ -532,15 +550,8 @@ public class DiamentModClient implements ClientModInitializer {
     private void handleNoDiamondsFound(MinecraftClient client, ClientPlayerEntity player, ClientWorld world) {
         releaseAttackKey(client);
         stopMining(client);
-        if (COLLECT_DROPS) {
-            ItemEntity drop = findNearestDiamondDrop(world, player);
-            if (drop != null) {
-                Vec3d dropPos = drop.getPos();
-                if (player.getPos().distanceTo(dropPos) > 0.7 && isInsideZoneXZ(drop.getBlockPos())) {
-                    walkTowardSafe(client, player, dropPos, dropPos.y > player.getY() + 0.5);
-                    return;
-                }
-            }
+        if (tryCollectNearbyDrop(client, player, world, Math.max(6.0, DIAMOND_RADIUS))) {
+            return;
         }
         resetMovementKeys(client);
         if (!DIAMOND_LOOP) {
@@ -625,12 +636,55 @@ public class DiamentModClient implements ClientModInitializer {
         return false;
     }
 
+    private boolean tryCollectNearbyDrop(MinecraftClient client, ClientPlayerEntity player, ClientWorld world, double maxDist) {
+        if (!COLLECT_DROPS) return false;
+        skippedDrops.entrySet().removeIf(e -> player.age >= e.getValue());
+
+        ItemEntity drop = findNearestDiamondDrop(world, player);
+        if (drop == null) {
+            timedDropUuid = null;
+            dropAttemptTicks = 0;
+            return false;
+        }
+
+        Vec3d dropPos = drop.getPos();
+        double dist = player.getPos().distanceTo(dropPos);
+        if (dist <= 0.65 || dist > maxDist || !isInsideZoneXZ(drop.getBlockPos())) {
+            timedDropUuid = null;
+            dropAttemptTicks = 0;
+            return false;
+        }
+
+        UUID dropId = drop.getUuid();
+        if (dropId.equals(timedDropUuid)) {
+            dropAttemptTicks++;
+            if (dropAttemptTicks >= DROP_TIMEOUT_TICKS) {
+                skippedDrops.put(dropId, player.age + DROP_SKIP_COOLDOWN_TICKS);
+                timedDropUuid = null;
+                dropAttemptTicks = 0;
+                return false;
+            }
+        } else {
+            timedDropUuid = dropId;
+            dropAttemptTicks = 0;
+        }
+
+        releaseAttackKey(client);
+        stopMining(client);
+        walkTowardSafe(client, player, dropPos, dropPos.y > player.getY() + 0.5 || player.horizontalCollision);
+        if (player.age % 10 == 0) {
+            sendActionBar(client, "Zbieram itemy (" + String.format("%.1f", dist) + " m) | Wykopano: " + diamondMinedCount);
+        }
+        return true;
+    }
+
     private ItemEntity findNearestDiamondDrop(ClientWorld world, ClientPlayerEntity player) {
         Box searchBox = new Box(player.getBlockPos()).expand(Math.max(6.0, DIAMOND_RADIUS), 4.0, Math.max(6.0, DIAMOND_RADIUS));
         ItemEntity best = null;
         double bestDist = Double.MAX_VALUE;
         for (Entity entity : world.getOtherEntities(player, searchBox)) {
             if (!(entity instanceof ItemEntity itemEntity)) continue;
+            if (skippedDrops.containsKey(itemEntity.getUuid())) continue;
             if (!isInsideZoneXZ(itemEntity.getBlockPos())) continue;
             double d = player.squaredDistanceTo(itemEntity);
             if (d < bestDist) {
