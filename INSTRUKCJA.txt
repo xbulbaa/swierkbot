@@ -1,8 +1,8 @@
-DiamentBot (tylko diamenty - Box PvP) - Minecraft Java 1.21.8 (Fabric)
-Klawisz Start/Stop: F7 | Tryb: turbo | Promien: 10 kratek
+DiamentBot (tylko diamenty - Box PvP) - Minecraft Java 1.21.11 (Fabric)
+Klawisz Start/Stop: H | Tryb: packet | Promien: 6 kratek
 
 1. Rozpakuj ten ZIP i wrzuc pliki z zachowaniem folderow do swojego repozytorium na GitHub (np. nowego z szablonu FabricMC/fabric-example-mod albo obecnego) -> Commit changes.
-2. Wejdz w zakladke "Actions" -> poczekaj 1-2 min na zielony znaczek przy "Build DiamentBot" -> pobierz "diamentbot-1.21.8-jar" z sekcji "Artifacts".
-3. Rozpakuj pobrany plik i wrzuc SAM plik diamentbot-1.21.8-1.0.0.jar prosto do folderu mods/ (bez podfolderu Artifacts/, bez -sources.jar).
-4. Odpal Minecraft Java (Fabric 1.21.8 + Fabric API).
-5. W grze wez zelazny, diamentowy lub netherite kilof i nacisnij F7!
+2. Wejdz w zakladke "Actions" -> poczekaj 1-2 min na zielony znaczek przy "Build DiamentBot" -> pobierz "diamentbot-1.21.11-jar" z sekcji "Artifacts".
+3. Rozpakuj pobrany plik i wrzuc SAM plik diamentbot-1.21.11-1.0.0.jar prosto do folderu mods/ (bez podfolderu Artifacts/, bez -sources.jar).
+4. Odpal Minecraft Java (Fabric 1.21.11 + Fabric API).
+5. W grze wez zelazny, diamentowy lub netherite kilof i nacisnij H!
