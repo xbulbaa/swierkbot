@@ -8,3 +8,4 @@ Układ: 2x2 | Klawisz Start/Stop: F6
 5. Rozpakuj pobrany plik i wrzuc SAM plik swierkbot-1.21.8-1.0.0.jar prosto do folderu mods/ (bez podfolderu Artifacts/, bez -sources.jar i usun stare pliki swierkbot-*.jar)
 6. Odpal Minecraft Java (Fabric 1.21.8 + Fabric API)
 7. W grze wez sadzonki swierku, maczke kostna i siekiere, stan przed ziemia/podzolem i nacisnij F6
+8. DiamentBot (szybkie kopanie rud diamentu): wez zelazny/diamentowy/netherite kilof i nacisnij H (promien 10 kratek)
