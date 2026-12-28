@@ -15,7 +15,6 @@ import net.minecraft.entity.ItemEntity;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
-import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.text.Text;
@@ -57,17 +56,6 @@ public class SwierkModClient implements ClientModInitializer {
     private static final boolean LOOP_FOREVER = true;
     private static final String AXE_PREFERENCE = "best";
 
-    // Ustawienia DiamentBot (szybkie kopanie rud diamentu)
-    private static final boolean DIAMOND_MINER_ENABLED = true;
-    private static final int DIAMOND_RADIUS = 10;
-    private static final boolean DIAMOND_AUTO_WALK = true;
-    private static final boolean DIAMOND_AVOID_LAVA = false;
-    private static final boolean DIAMOND_LOOP = true;
-    private static final String DIAMOND_SPEED_MODE = "turbo";
-    private static final int DIAMOND_PARALLEL_LIMIT = 16;
-    private static final boolean DIAMOND_MINE_BLOCKS = true;
-    private static final boolean DIAMOND_MINE_ORES = true;
-
     private static final int[][] PLOT_OFFSETS = {
             {0, 0}
     };
@@ -96,12 +84,7 @@ public class SwierkModClient implements ClientModInitializer {
     }
 
     private static KeyBinding toggleKey;
-    private static KeyBinding diamondToggleKey;
     private static boolean running = false;
-    private static boolean diamondRunning = false;
-    private static int diamondMinedCount = 0;
-    private static int diamondScanCooldown = 0;
-    private static final Map<BlockPos, Float> diamondBreakProgress = new HashMap<>();
     private static Phase phase = Phase.IDLE;
     private static BlockPos homePos = null;
     private static BlockPos farmOrigin = null;
@@ -127,12 +110,6 @@ public class SwierkModClient implements ClientModInitializer {
                 GLFW.GLFW_KEY_F6,
                 "category.swierkbot"
         ));
-        diamondToggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "key.swierkbot.diamond_toggle",
-                InputUtil.Type.KEYSYM,
-                GLFW.GLFW_KEY_H,
-                "category.swierkbot"
-        ));
 
         ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
     }
@@ -142,28 +119,8 @@ public class SwierkModClient implements ClientModInitializer {
             return;
         }
 
-        while (diamondToggleKey.wasPressed()) {
-            if (!DIAMOND_MINER_ENABLED) {
-                sendActionBar(client, "DiamentBot jest wyłączony w konfiguracji.");
-            } else if (!diamondRunning) {
-                if (running) {
-                    stopBot(client, "Przełączono na DiamentBot.");
-                }
-                diamondRunning = true;
-                diamondMinedCount = 0;
-                diamondScanCooldown = 0;
-                activeDigPos = null;
-                sendActionBar(client, "DiamentBot START — kopię wszystkie diamenty (promień " + DIAMOND_RADIUS + ")!");
-            } else {
-                stopDiamondBot(client, "DiamentBot ZATRZYMANY. Wykopano: " + diamondMinedCount);
-            }
-        }
-
         while (toggleKey.wasPressed()) {
             if (!running) {
-                if (diamondRunning) {
-                    stopDiamondBot(client, "Przełączono na ŚwierkBot.");
-                }
                 running = true;
                 homePos = client.player.getBlockPos();
                 Direction facing = client.player.getHorizontalFacing();
@@ -186,11 +143,6 @@ public class SwierkModClient implements ClientModInitializer {
             } else {
                 stopBot(client, "ŚwierkBot ZATRZYMANY.");
             }
-        }
-
-        if (diamondRunning) {
-            tickDiamondMiner(client, client.player, client.world);
-            return;
         }
 
         if (!running) return;
@@ -593,322 +545,6 @@ public class SwierkModClient implements ClientModInitializer {
             client.interactionManager.cancelBlockBreaking();
         }
         sendActionBar(client, message);
-    }
-
-    private void stopDiamondBot(MinecraftClient client, String message) {
-        if (client.getNetworkHandler() != null && client.player != null) {
-            for (BlockPos p : diamondBreakProgress.keySet()) {
-                Direction face = getBestHitFace(client.player, p);
-                client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
-                        PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK, p, face));
-            }
-        }
-        diamondBreakProgress.clear();
-        diamondRunning = false;
-        activeDigPos = null;
-        resetMovementKeys(client);
-        if (client.interactionManager != null) {
-            client.interactionManager.cancelBlockBreaking();
-        }
-        sendActionBar(client, message);
-    }
-
-    private void tickDiamondMiner(MinecraftClient client, ClientPlayerEntity player, ClientWorld world) {
-        if (STOP_ON_FULL_INVENTORY && !hasDiamondInventorySpace(player)) {
-            stopDiamondBot(client, "Brak miejsca w EQ — wykopano diamentów: " + diamondMinedCount);
-            return;
-        }
-
-        if (!equipBestPickaxe(client)) {
-            stopDiamondBot(client, "Brak żelaznego/diamentowego/netherite kilofa w EQ (wyr. > " + MIN_AXE_DURABILITY + ")!");
-            return;
-        }
-
-        // Gdy akurat nic nie kopiemy, skanujemy co kilka ticków dla pełnych FPS
-        if (activeDigPos == null && diamondBreakProgress.isEmpty() && diamondScanCooldown > 0) {
-            diamondScanCooldown--;
-            return;
-        }
-
-        // Tryb PACKET (Nuker równoległy) lub TURBO (0 opóźnienia 5-tickowego)
-        if (DIAMOND_SPEED_MODE.equals("packet") || DIAMOND_SPEED_MODE.equals("turbo")) {
-            tickDiamondFastPackets(client, player, world, DIAMOND_SPEED_MODE.equals("packet") ? DIAMOND_PARALLEL_LIMIT : 1);
-            return;
-        }
-
-        // Tryb NORMALNY (klasyczny vanilla bez pakietów równoległych)
-        for (int chain = 0; chain < 4; chain++) {
-            List<BlockPos> ores = findDiamondOres(world, player);
-            if (ores.isEmpty()) {
-                handleNoDiamondsFound(client, player, world);
-                return;
-            }
-
-            BlockPos closest = ores.get(0);
-            Vec3d center = Vec3d.ofCenter(closest);
-            double dist = player.getEyePos().distanceTo(center);
-
-            if (dist <= 4.5) {
-                resetMovementKeys(client);
-                mineBlock(client, player, closest);
-                if (!isDiamondOre(world.getBlockState(closest))) {
-                    diamondMinedCount++;
-                    diamondScanCooldown = 0;
-                    stopMining(client);
-                    continue;
-                }
-                if (player.age % 4 == 0) {
-                    sendActionBar(client, "Kopię diamenty! W pobliżu: " + ores.size() + " | Wykopano: " + diamondMinedCount);
-                }
-                return;
-            }
-
-            stopMining(client);
-            walkOrWaitForDiamond(client, player, closest, center, dist);
-            return;
-        }
-    }
-
-    private void tickDiamondFastPackets(MinecraftClient client, ClientPlayerEntity player, ClientWorld world, int maxParallel) {
-        if (client.getNetworkHandler() == null) return;
-
-        // 1. Usuń z kolejki rudy, które już zniknęły albo wyszły poza zasięg 4.5 kratki
-        Iterator<Map.Entry<BlockPos, Float>> it = diamondBreakProgress.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<BlockPos, Float> entry = it.next();
-            BlockPos p = entry.getKey();
-            if (!isDiamondOre(world.getBlockState(p))) {
-                diamondMinedCount++;
-                it.remove();
-            } else if (player.getEyePos().distanceTo(Vec3d.ofCenter(p)) > 4.55) {
-                Direction face = getBestHitFace(player, p);
-                client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
-                        PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK, p, face));
-                it.remove();
-            }
-        }
-
-        List<BlockPos> ores = findDiamondOres(world, player);
-        if (ores.isEmpty() && diamondBreakProgress.isEmpty()) {
-            handleNoDiamondsFound(client, player, world);
-            return;
-        }
-
-        // 2. Wyślij START_DESTROY_BLOCK dla wszystkich najbliższych rud w zasięgu (do limitu równoległego)
-        int inRangeCount = 0;
-        for (BlockPos pos : ores) {
-            double d = player.getEyePos().distanceTo(Vec3d.ofCenter(pos));
-            if (d > 4.5) continue;
-            inRangeCount++;
-            if (!diamondBreakProgress.containsKey(pos) && diamondBreakProgress.size() < maxParallel) {
-                Direction face = getBestHitFace(player, pos);
-                client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
-                        PlayerActionC2SPacket.Action.START_DESTROY_BLOCK, pos, face));
-                diamondBreakProgress.put(pos, 0.0f);
-            }
-        }
-
-        // 3. Jeżeli coś kopiemy równolegle — licz dokładny postęp co tick i natychmiast wysyłaj STOP_DESTROY_BLOCK!
-        if (!diamondBreakProgress.isEmpty()) {
-            resetMovementKeys(client);
-            BlockPos lookTarget = diamondBreakProgress.keySet().iterator().next();
-            lookAt(player, Vec3d.ofCenter(lookTarget));
-            player.swingHand(Hand.MAIN_HAND);
-
-            List<BlockPos> finished = new ArrayList<>();
-            for (Map.Entry<BlockPos, Float> entry : new ArrayList<>(diamondBreakProgress.entrySet())) {
-                BlockPos pos = entry.getKey();
-                BlockState state = world.getBlockState(pos);
-                if (!isDiamondOre(state)) {
-                    finished.add(pos);
-                    diamondMinedCount++;
-                    continue;
-                }
-                float delta = state.calcBlockBreakingDelta(player, world, pos);
-                float nextProg = entry.getValue() + delta;
-                if (nextProg >= 1.0f) {
-                    Direction face = getBestHitFace(player, pos);
-                    client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
-                            PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK, pos, face));
-                    finished.add(pos);
-                    diamondMinedCount++;
-                    diamondScanCooldown = 0;
-                } else {
-                    diamondBreakProgress.put(pos, nextProg);
-                }
-            }
-            for (BlockPos done : finished) {
-                diamondBreakProgress.remove(done);
-            }
-
-            if (player.age % 4 == 0) {
-                sendActionBar(client, "MEGA DIAMENTY (" + DIAMOND_SPEED_MODE.toUpperCase() + ") — naraz: "
-                        + Math.max(1, diamondBreakProgress.size()) + " | W zasięgu: " + inRangeCount + " | Wykopano: " + diamondMinedCount);
-            }
-            return;
-        }
-
-        // 4. Najbliższy diament jest poza zasięgiem ręki — podejdź
-        if (!ores.isEmpty()) {
-            BlockPos closest = ores.get(0);
-            Vec3d center = Vec3d.ofCenter(closest);
-            double dist = player.getEyePos().distanceTo(center);
-            walkOrWaitForDiamond(client, player, closest, center, dist);
-        }
-    }
-
-    private void handleNoDiamondsFound(MinecraftClient client, ClientPlayerEntity player, ClientWorld world) {
-        stopMining(client);
-        if (COLLECT_DROPS) {
-            ItemEntity drop = findNearestDiamondDrop(world, player);
-            if (drop != null) {
-                Vec3d dropPos = drop.getPos();
-                if (player.getPos().distanceTo(dropPos) > 0.7) {
-                    walkToward(client, player, dropPos, dropPos.y > player.getY() + 0.5);
-                    return;
-                }
-            }
-        }
-        resetMovementKeys(client);
-        if (!DIAMOND_LOOP) {
-            stopDiamondBot(client, "Wszystkie diamenty wykopane! Razem: " + diamondMinedCount);
-            return;
-        }
-        diamondScanCooldown = 3;
-        if (player.age % 20 == 0) {
-            sendActionBar(client, "Szukam diamentów (promień " + DIAMOND_RADIUS + ") — wykopano: " + diamondMinedCount);
-        }
-    }
-
-    private void walkOrWaitForDiamond(MinecraftClient client, ClientPlayerEntity player, BlockPos closest, Vec3d center, double dist) {
-        if (DIAMOND_AUTO_WALK) {
-            walkToward(client, player, center, closest.getY() > player.getY() + 0.4);
-            if (player.age % 10 == 0) {
-                sendActionBar(client, "Podchodzę do diamentu (" + String.format("%.1f", dist) + " m) | Wykopano: " + diamondMinedCount);
-            }
-            return;
-        }
-        resetMovementKeys(client);
-        if (!DIAMOND_LOOP) {
-            stopDiamondBot(client, "Koniec diamentów w zasięgu ręki. Wykopano: " + diamondMinedCount);
-            return;
-        }
-        diamondScanCooldown = 4;
-    }
-
-    private List<BlockPos> findDiamondOres(ClientWorld world, ClientPlayerEntity player) {
-        List<BlockPos> found = new ArrayList<>();
-        BlockPos origin = player.getBlockPos();
-        Vec3d eyes = player.getEyePos();
-        int r = DIAMOND_RADIUS;
-
-        for (int dx = -r; dx <= r; dx++) {
-            for (int dy = -r; dy <= r; dy++) {
-                for (int dz = -r; dz <= r; dz++) {
-                    BlockPos p = origin.add(dx, dy, dz);
-                    if (!isDiamondOre(world.getBlockState(p))) continue;
-                    if (DIAMOND_AVOID_LAVA && hasLavaNeighbor(world, p)) continue;
-                    found.add(p);
-                }
-            }
-        }
-
-        found.sort(Comparator.comparingDouble(p -> eyes.squaredDistanceTo(Vec3d.ofCenter(p))));
-        return found;
-    }
-
-    private boolean isDiamondOre(BlockState state) {
-        if (DIAMOND_MINE_BLOCKS && state.isOf(Blocks.DIAMOND_BLOCK)) {
-            return true;
-        }
-        if (DIAMOND_MINE_ORES && (state.isOf(Blocks.DIAMOND_ORE) || state.isOf(Blocks.DEEPSLATE_DIAMOND_ORE))) {
-            return true;
-        }
-        return false;
-    }
-
-    private boolean hasLavaNeighbor(ClientWorld world, BlockPos pos) {
-        for (Direction dir : Direction.values()) {
-            if (world.getBlockState(pos.offset(dir)).isOf(Blocks.LAVA)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private ItemEntity findNearestDiamondDrop(ClientWorld world, ClientPlayerEntity player) {
-        Box searchBox = new Box(player.getBlockPos()).expand(Math.max(5.0, DIAMOND_RADIUS), 4.0, Math.max(5.0, DIAMOND_RADIUS));
-        ItemEntity best = null;
-        double bestDist = Double.MAX_VALUE;
-        for (Entity entity : world.getOtherEntities(player, searchBox)) {
-            if (!(entity instanceof ItemEntity itemEntity)) continue;
-            ItemStack stack = itemEntity.getStack();
-            if (!stack.isOf(Items.DIAMOND) && !stack.isOf(Items.DIAMOND_BLOCK)) continue;
-            double d = player.squaredDistanceTo(itemEntity);
-            if (d < bestDist) {
-                bestDist = d;
-                best = itemEntity;
-            }
-        }
-        return best;
-    }
-
-    private boolean hasDiamondInventorySpace(ClientPlayerEntity player) {
-        for (int i = 0; i < 36; i++) {
-            ItemStack stack = player.getInventory().getStack(i);
-            if (stack.isEmpty()) return true;
-            if ((stack.isOf(Items.DIAMOND) || stack.isOf(Items.DIAMOND_BLOCK)) && stack.getCount() < stack.getMaxCount()) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private boolean equipBestPickaxe(MinecraftClient client) {
-        ClientPlayerEntity player = client.player;
-        if (player == null || client.interactionManager == null) return false;
-
-        int bestSlot = -1;
-        int bestRank = Integer.MAX_VALUE;
-
-        for (int i = 0; i < 36; i++) {
-            ItemStack stack = player.getInventory().getStack(i);
-            if (!stack.isIn(ItemTags.PICKAXES)) continue;
-
-            int rank = pickaxeRank(stack.getItem());
-            if (rank >= 99) continue; // Tylko żelazny / diamentowy / netherite (kamienny nie dropi diamentów!)
-
-            int remaining = stack.isDamageable() ? stack.getMaxDamage() - stack.getDamage() : Integer.MAX_VALUE;
-            if (remaining <= MIN_AXE_DURABILITY) continue;
-
-            if (rank < bestRank) {
-                bestRank = rank;
-                bestSlot = i;
-            }
-        }
-
-        if (bestSlot == -1) return false;
-
-        if (bestSlot < 9) {
-            player.getInventory().setSelectedSlot(bestSlot);
-        } else {
-            int hotbarSlot = player.getInventory().getSelectedSlot();
-            client.interactionManager.clickSlot(
-                    player.playerScreenHandler.syncId,
-                    bestSlot,
-                    hotbarSlot,
-                    SlotActionType.SWAP,
-                    player
-            );
-        }
-        return true;
-    }
-
-    private static int pickaxeRank(Item item) {
-        if (item == Items.NETHERITE_PICKAXE) return 1;
-        if (item == Items.DIAMOND_PICKAXE) return 2;
-        if (item == Items.IRON_PICKAXE) return 3;
-        return 99;
     }
 
     private void startCollectOrNext(MinecraftClient client) {
