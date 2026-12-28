@@ -87,6 +87,11 @@ jobs:
           }
           EOF
 
+      - name: Sprawdź pliki przed kompilacją
+        run: |
+          ls -la src/main/java/pl/swierkbot/
+          cat src/main/resources/fabric.mod.json
+
       - name: Zbuduj mod (.jar) dla Minecraft Java 1.21.8
         run: ./gradlew build --no-daemon
 

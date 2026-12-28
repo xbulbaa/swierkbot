@@ -54,6 +54,7 @@ public class DiamentModClient implements ClientModInitializer {
 
     private static KeyBinding diamondToggleKey;
     private static boolean diamondRunning = false;
+    private static boolean welcomed = false;
     private static int diamondMinedCount = 0;
     private static int diamondScanCooldown = 0;
     private static BlockPos activeDigPos = null;
@@ -62,18 +63,25 @@ public class DiamentModClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         diamondToggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "key.swierkbot.diamond_toggle",
+                "key.diamentbot.toggle",
                 InputUtil.Type.KEYSYM,
                 GLFW.GLFW_KEY_F7,
-                "category.swierkbot"
+                "category.diamentbot"
         ));
 
         ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
+        System.out.println("[DiamentBot] Zaladowano poprawnie! Klawisz: F7");
     }
 
     private void onClientTick(MinecraftClient client) {
         if (client.player == null || client.world == null || client.interactionManager == null) {
+            welcomed = false;
             return;
+        }
+
+        if (!welcomed) {
+            welcomed = true;
+            client.player.sendMessage(Text.literal("§b[DiamentBot] §fZaładowany! Naciśnij §bF7 §fżeby włączyć/wyłączyć."), false);
         }
 
         while (diamondToggleKey.wasPressed()) {
@@ -118,8 +126,13 @@ public class DiamentModClient implements ClientModInitializer {
             return;
         }
 
-        if (!equipBestPickaxe(client)) {
+        int pickaxeStatus = equipBestPickaxe(client);
+        if (pickaxeStatus == 0) {
             stopDiamondBot(client, "Brak żelaznego/diamentowego/netherite kilofa (wyr. > " + MIN_PICKAXE_DURABILITY + ")!");
+            return;
+        }
+        if (pickaxeStatus == 2) {
+            // Daj 1 tick serwerowi na zsynchronizowanie nowo wybranego kilofa
             return;
         }
 
@@ -362,9 +375,12 @@ public class DiamentModClient implements ClientModInitializer {
         return false;
     }
 
-    private boolean equipBestPickaxe(MinecraftClient client) {
+    /**
+     * @return 0 = brak kilofa, 1 = kilof już w ręku, 2 = przełączono kilof (poczekaj 1 tick)
+     */
+    private int equipBestPickaxe(MinecraftClient client) {
         ClientPlayerEntity player = client.player;
-        if (player == null || client.interactionManager == null) return false;
+        if (player == null || client.interactionManager == null) return 0;
 
         int bestSlot = -1;
         int bestRank = Integer.MAX_VALUE;
@@ -385,21 +401,25 @@ public class DiamentModClient implements ClientModInitializer {
             }
         }
 
-        if (bestSlot == -1) return false;
+        if (bestSlot == -1) return 0;
+
+        int currentSlot = player.getInventory().getSelectedSlot();
+        if (bestSlot == currentSlot) {
+            return 1;
+        }
 
         if (bestSlot < 9) {
             player.getInventory().setSelectedSlot(bestSlot);
         } else {
-            int hotbarSlot = player.getInventory().getSelectedSlot();
             client.interactionManager.clickSlot(
                     player.playerScreenHandler.syncId,
                     bestSlot,
-                    hotbarSlot,
+                    currentSlot,
                     SlotActionType.SWAP,
                     player
             );
         }
-        return true;
+        return 2;
     }
 
     private static int pickaxeRank(Item item) {
