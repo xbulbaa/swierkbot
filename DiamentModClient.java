@@ -8,6 +8,7 @@ import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.network.AbstractClientPlayerEntity;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.InputUtil;
@@ -33,35 +34,41 @@ import org.lwjgl.glfw.GLFW;
 import java.util.*;
 
 /**
- * DiamentBot — AFK kopanie bloków i rud diamentu (Box PvP) dla Minecraft Java 1.21.11
+ * DiamentBot — AFK kopanie wybranych surowców (bloki, bloki surowego metalu, rudy, łupek, nether) dla Minecraft Java 1.21.11
  *
+ * Wybrane surowce: Diament, Szmaragd, Złoto, Żelazo, Miedź, Węgiel, Redstone, Lazuryt, Netheryt, Kwarc
  * Klawisz Start / Stop: H
- * Tryb kopania: hold (domyślnie "hold" = trzyma LPM bez spamu pakietów)
+ * Tryb kopania: turbo (domyślnie "hold" = trzyma LPM bez spamu pakietów)
+ * Auto-wylogowanie (gdy gracz w promieniu <= 15 m): WŁ.
  *
- * Komendy klienckie (wyznaczanie strefy, za którą bot nie wyjdzie):
- *   /dpos1  (lub /diament pos1)  — ustaw 1. narożnik strefy
- *   /dpos2  (lub /diament pos2)  — ustaw 2. narożnik strefy
- *   /dclear (lub /diament clear) — usuń strefę
- *   /diament info                — pokaż strefę, tryb i liczbę wykopanych bloków
+ * Komendy klienckie:
+ *   /dpos1   (lub /diament pos1)   — ustaw 1. narożnik strefy
+ *   /dpos2   (lub /diament pos2)   — ustaw 2. narożnik strefy
+ *   /dclear  (lub /diament clear)  — usuń strefę
+ *   /dlogout (lub /diament logout) — włącz/wyłącz auto-wylogowanie przy graczu
+ *   /diament info                  — pokaż strefę, surowce, tryb i statystyki
  */
 public class DiamentModClient implements ClientModInitializer {
 
     private static final boolean DIAMOND_MINER_ENABLED = true;
-    private static final int DIAMOND_RADIUS = 6;
+    private static final int DIAMOND_RADIUS = 10;
     private static final boolean DIAMOND_AUTO_WALK = true;
     private static final boolean DIAMOND_AVOID_LAVA = true;
     private static final boolean DIAMOND_LOOP = true;
-    private static final String DIAMOND_SPEED_MODE = "hold";
-    private static final int DIAMOND_PARALLEL_LIMIT = 8;
+    private static final String DIAMOND_SPEED_MODE = "turbo";
+    private static final int DIAMOND_PARALLEL_LIMIT = 16;
     private static final boolean DIAMOND_MINE_BLOCKS = true;
     private static final boolean DIAMOND_MINE_ORES = true;
     private static final boolean COLLECT_DROPS = true;
     private static final boolean STOP_ON_FULL_INVENTORY = true;
     private static final int MIN_PICKAXE_DURABILITY = 10;
+    private static final double AUTO_LOGOUT_RADIUS = 15.0;
+    private static final String SELECTED_RESOURCES = "Diament, Szmaragd, Złoto, Żelazo, Miedź, Węgiel, Redstone, Lazuryt, Netheryt, Kwarc";
 
     private static final KeyBinding.Category DIAMOND_CATEGORY = KeyBinding.Category.create(Identifier.of("diamentbot", "main"));
     private static KeyBinding diamondToggleKey;
     private static boolean diamondRunning = false;
+    private static boolean autoLogoutEnabled = true;
     private static boolean welcomed = false;
     private static int diamondMinedCount = 0;
     private static int diamondScanCooldown = 0;
@@ -95,6 +102,8 @@ public class DiamentModClient implements ClientModInitializer {
                     .executes(ctx -> setZonePos2(ctx.getSource().getPlayer())));
             dispatcher.register(ClientCommandManager.literal("dclear")
                     .executes(ctx -> clearZone(ctx.getSource().getPlayer())));
+            dispatcher.register(ClientCommandManager.literal("dlogout")
+                    .executes(ctx -> toggleAutoLogout(ctx.getSource().getPlayer())));
 
             dispatcher.register(ClientCommandManager.literal("diament")
                     .then(ClientCommandManager.literal("pos1")
@@ -103,6 +112,8 @@ public class DiamentModClient implements ClientModInitializer {
                             .executes(ctx -> setZonePos2(ctx.getSource().getPlayer())))
                     .then(ClientCommandManager.literal("clear")
                             .executes(ctx -> clearZone(ctx.getSource().getPlayer())))
+                    .then(ClientCommandManager.literal("logout")
+                            .executes(ctx -> toggleAutoLogout(ctx.getSource().getPlayer())))
                     .then(ClientCommandManager.literal("info")
                             .executes(ctx -> showZoneInfo(ctx.getSource().getPlayer()))));
         });
@@ -134,19 +145,31 @@ public class DiamentModClient implements ClientModInitializer {
         return 1;
     }
 
+    private int toggleAutoLogout(ClientPlayerEntity player) {
+        if (player == null) return 0;
+        autoLogoutEnabled = !autoLogoutEnabled;
+        player.sendMessage(Text.literal("§b[DiamentBot] §fAuto-wylogowanie (≤ " + (int) AUTO_LOGOUT_RADIUS + " m): "
+                + (autoLogoutEnabled ? "§aWŁ." : "§cWYŁ.")), false);
+        return 1;
+    }
+
     private int showZoneInfo(ClientPlayerEntity player) {
         if (player == null) return 0;
+        String zoneText;
         if (!hasZone()) {
-            player.sendMessage(Text.literal("§b[DiamentBot] §fBrak strefy. Ustaw ją: §b/dpos1 §fi §b/dpos2§f. Wykopano: §b" + diamondMinedCount), false);
-            return 1;
+            zoneText = "§7brak (/dpos1, /dpos2)";
+        } else {
+            int minX = Math.min(zonePos1.getX(), zonePos2.getX());
+            int maxX = Math.max(zonePos1.getX(), zonePos2.getX());
+            int minZ = Math.min(zonePos1.getZ(), zonePos2.getZ());
+            int maxZ = Math.max(zonePos1.getZ(), zonePos2.getZ());
+            zoneText = "§7X:" + minX + ".." + maxX + " Z:" + minZ + ".." + maxZ;
         }
-        int minX = Math.min(zonePos1.getX(), zonePos2.getX());
-        int maxX = Math.max(zonePos1.getX(), zonePos2.getX());
-        int minZ = Math.min(zonePos1.getZ(), zonePos2.getZ());
-        int maxZ = Math.max(zonePos1.getZ(), zonePos2.getZ());
         player.sendMessage(Text.literal("§b[DiamentBot] §fStan: " + (diamondRunning ? "§aWŁ." : "§cWYŁ.")
+                + " §f| Surowce: §b" + SELECTED_RESOURCES
+                + " §f| AutoLog: " + (autoLogoutEnabled ? "§a≤" + (int) AUTO_LOGOUT_RADIUS + "m" : "§cWYŁ.")
                 + " §f| Tryb: §b" + DIAMOND_SPEED_MODE
-                + " §f| Strefa X:§7" + minX + ".." + maxX + " §fZ:§7" + minZ + ".." + maxZ
+                + " §f| Strefa: " + zoneText
                 + " §f| Wykopano: §b" + diamondMinedCount), false);
         return 1;
     }
@@ -191,7 +214,7 @@ public class DiamentModClient implements ClientModInitializer {
 
         if (!welcomed) {
             welcomed = true;
-            client.player.sendMessage(Text.literal("§b[DiamentBot] §fZaładowany! §bH §f= start/stop | §b/dpos1 §f§b/dpos2 §f= strefa | §b/dclear §f= usuń"), false);
+            client.player.sendMessage(Text.literal("§b[DiamentBot] §fZaładowany! §bH §f= start/stop | §b/dpos1 /dpos2 §f= strefa | §b/dlogout §f= auto-log (≤" + (int) AUTO_LOGOUT_RADIUS + "m) | Surowce: §b" + SELECTED_RESOURCES), false);
         }
 
         while (diamondToggleKey.wasPressed()) {
@@ -233,7 +256,28 @@ public class DiamentModClient implements ClientModInitializer {
         sendActionBar(client, message);
     }
 
+    private boolean checkPlayerAutoLogout(MinecraftClient client, ClientPlayerEntity player, ClientWorld world) {
+        for (AbstractClientPlayerEntity other : world.getPlayers()) {
+            if (other == player || other.isSpectator()) continue;
+            double dist = player.distanceTo(other);
+            if (dist <= AUTO_LOGOUT_RADIUS) {
+                String otherName = other.getName().getString();
+                String reason = "AutoLog: gracz " + otherName + " (" + String.format("%.1f", dist) + " m)";
+                stopDiamondBot(client, reason);
+                if (client.getNetworkHandler() != null && client.getNetworkHandler().getConnection() != null) {
+                    client.getNetworkHandler().getConnection().disconnect(Text.literal(reason));
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void tickDiamondMiner(MinecraftClient client, ClientPlayerEntity player, ClientWorld world) {
+        if (autoLogoutEnabled && checkPlayerAutoLogout(client, player, world)) {
+            return;
+        }
+
         if (STOP_ON_FULL_INVENTORY && !hasDiamondInventorySpace(player)) {
             stopDiamondBot(client, "Brak miejsca w EQ — wykopano: " + diamondMinedCount);
             return;
@@ -444,12 +488,12 @@ public class DiamentModClient implements ClientModInitializer {
         }
         resetMovementKeys(client);
         if (!DIAMOND_LOOP) {
-            stopDiamondBot(client, "Wszystkie diamenty wykopane! Razem: " + diamondMinedCount);
+            stopDiamondBot(client, "Wszystkie wybrane surowce wykopane! Razem: " + diamondMinedCount);
             return;
         }
         diamondScanCooldown = 3;
         if (player.age % 20 == 0) {
-            sendActionBar(client, "Czekam na diamenty" + (hasZone() ? " w strefie" : " (promień " + DIAMOND_RADIUS + ")")
+            sendActionBar(client, "Czekam na surowce" + (hasZone() ? " w strefie" : " (promień " + DIAMOND_RADIUS + ")")
                     + " | Wykopano: " + diamondMinedCount);
         }
     }
@@ -458,7 +502,7 @@ public class DiamentModClient implements ClientModInitializer {
         if (DIAMOND_AUTO_WALK && isInsideZoneXZ(closest)) {
             walkTowardSafe(client, player, center, closest.getY() > player.getY() + 0.4 || player.horizontalCollision);
             if (player.age % 10 == 0) {
-                sendActionBar(client, "Podchodzę do diamentu (" + String.format("%.1f", dist) + " m) | Wykopano: " + diamondMinedCount);
+                sendActionBar(client, "Podchodzę do surowca (" + String.format("%.1f", dist) + " m) | Wykopano: " + diamondMinedCount);
             }
             return;
         }
@@ -494,13 +538,17 @@ public class DiamentModClient implements ClientModInitializer {
     }
 
     private boolean isDiamondTarget(BlockState state) {
-        if (DIAMOND_MINE_BLOCKS && state.isOf(Blocks.DIAMOND_BLOCK)) {
+        if (DIAMOND_MINE_BLOCKS && (state.isOf(Blocks.DIAMOND_BLOCK) || state.isOf(Blocks.EMERALD_BLOCK) || state.isOf(Blocks.GOLD_BLOCK) || state.isOf(Blocks.RAW_GOLD_BLOCK) || state.isOf(Blocks.IRON_BLOCK) || state.isOf(Blocks.RAW_IRON_BLOCK) || state.isOf(Blocks.COPPER_BLOCK) || state.isOf(Blocks.RAW_COPPER_BLOCK) || state.isOf(Blocks.COAL_BLOCK) || state.isOf(Blocks.REDSTONE_BLOCK) || state.isOf(Blocks.LAPIS_BLOCK) || state.isOf(Blocks.NETHERITE_BLOCK) || state.isOf(Blocks.QUARTZ_BLOCK))) {
             return true;
         }
-        if (DIAMOND_MINE_ORES && (state.isOf(Blocks.DIAMOND_ORE) || state.isOf(Blocks.DEEPSLATE_DIAMOND_ORE))) {
+        if (DIAMOND_MINE_ORES && (state.isOf(Blocks.DIAMOND_ORE) || state.isOf(Blocks.DEEPSLATE_DIAMOND_ORE) || state.isOf(Blocks.EMERALD_ORE) || state.isOf(Blocks.DEEPSLATE_EMERALD_ORE) || state.isOf(Blocks.GOLD_ORE) || state.isOf(Blocks.DEEPSLATE_GOLD_ORE) || state.isOf(Blocks.NETHER_GOLD_ORE) || state.isOf(Blocks.IRON_ORE) || state.isOf(Blocks.DEEPSLATE_IRON_ORE) || state.isOf(Blocks.COPPER_ORE) || state.isOf(Blocks.DEEPSLATE_COPPER_ORE) || state.isOf(Blocks.COAL_ORE) || state.isOf(Blocks.DEEPSLATE_COAL_ORE) || state.isOf(Blocks.REDSTONE_ORE) || state.isOf(Blocks.DEEPSLATE_REDSTONE_ORE) || state.isOf(Blocks.LAPIS_ORE) || state.isOf(Blocks.DEEPSLATE_LAPIS_ORE) || state.isOf(Blocks.ANCIENT_DEBRIS) || state.isOf(Blocks.NETHER_QUARTZ_ORE))) {
             return true;
         }
         return false;
+    }
+
+    private boolean isTargetDropItem(ItemStack stack) {
+        return stack.isOf(Items.DIAMOND) || stack.isOf(Items.DIAMOND_BLOCK) || stack.isOf(Items.DIAMOND_ORE) || stack.isOf(Items.DEEPSLATE_DIAMOND_ORE) || stack.isOf(Items.EMERALD) || stack.isOf(Items.EMERALD_BLOCK) || stack.isOf(Items.EMERALD_ORE) || stack.isOf(Items.DEEPSLATE_EMERALD_ORE) || stack.isOf(Items.RAW_GOLD) || stack.isOf(Items.GOLD_INGOT) || stack.isOf(Items.GOLD_NUGGET) || stack.isOf(Items.GOLD_BLOCK) || stack.isOf(Items.RAW_GOLD_BLOCK) || stack.isOf(Items.GOLD_ORE) || stack.isOf(Items.DEEPSLATE_GOLD_ORE) || stack.isOf(Items.NETHER_GOLD_ORE) || stack.isOf(Items.RAW_IRON) || stack.isOf(Items.IRON_INGOT) || stack.isOf(Items.IRON_BLOCK) || stack.isOf(Items.RAW_IRON_BLOCK) || stack.isOf(Items.IRON_ORE) || stack.isOf(Items.DEEPSLATE_IRON_ORE) || stack.isOf(Items.RAW_COPPER) || stack.isOf(Items.COPPER_INGOT) || stack.isOf(Items.COPPER_BLOCK) || stack.isOf(Items.RAW_COPPER_BLOCK) || stack.isOf(Items.COPPER_ORE) || stack.isOf(Items.DEEPSLATE_COPPER_ORE) || stack.isOf(Items.COAL) || stack.isOf(Items.COAL_BLOCK) || stack.isOf(Items.COAL_ORE) || stack.isOf(Items.DEEPSLATE_COAL_ORE) || stack.isOf(Items.REDSTONE) || stack.isOf(Items.REDSTONE_BLOCK) || stack.isOf(Items.REDSTONE_ORE) || stack.isOf(Items.DEEPSLATE_REDSTONE_ORE) || stack.isOf(Items.LAPIS_LAZULI) || stack.isOf(Items.LAPIS_BLOCK) || stack.isOf(Items.LAPIS_ORE) || stack.isOf(Items.DEEPSLATE_LAPIS_ORE) || stack.isOf(Items.NETHERITE_BLOCK) || stack.isOf(Items.ANCIENT_DEBRIS) || stack.isOf(Items.NETHERITE_SCRAP) || stack.isOf(Items.NETHERITE_INGOT) || stack.isOf(Items.QUARTZ) || stack.isOf(Items.QUARTZ_BLOCK) || stack.isOf(Items.NETHER_QUARTZ_ORE);
     }
 
     private boolean hasLavaNeighbor(ClientWorld world, BlockPos pos) {
@@ -520,7 +568,7 @@ public class DiamentModClient implements ClientModInitializer {
             if (!(entity instanceof ItemEntity itemEntity)) continue;
             if (!isInsideZoneXZ(itemEntity.getBlockPos())) continue;
             ItemStack stack = itemEntity.getStack();
-            if (!stack.isOf(Items.DIAMOND) && !stack.isOf(Items.DIAMOND_BLOCK)) continue;
+            if (!isTargetDropItem(stack)) continue;
             double d = player.squaredDistanceTo(itemEntity);
             if (d < bestDist) {
                 bestDist = d;
@@ -534,7 +582,7 @@ public class DiamentModClient implements ClientModInitializer {
         for (int i = 0; i < 36; i++) {
             ItemStack stack = player.getInventory().getStack(i);
             if (stack.isEmpty()) return true;
-            if ((stack.isOf(Items.DIAMOND) || stack.isOf(Items.DIAMOND_BLOCK)) && stack.getCount() < stack.getMaxCount()) {
+            if (isTargetDropItem(stack) && stack.getCount() < stack.getMaxCount()) {
                 return true;
             }
         }
