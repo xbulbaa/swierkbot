@@ -1,5 +1,5 @@
 DiamentBot (AFK kopanie surowcow - Box PvP) - Minecraft Java 1.21.8 (Fabric)
-Klawisz Start/Stop: F7 | Tryb: hold | Promien: 2 kratek
+Klawisz Start/Stop: F7 | Tryb: normal | Promien: 2 kratek
 Surowce: diamond, emerald, gold, iron, copper, coal, lapis, redstone, netherite, quartz (blok + ruda + deepslate + surowy blok)
 Auto-wylogowanie: TAK (gdy gracz <= 15 kratek)
 
