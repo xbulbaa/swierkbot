@@ -1,16 +1,15 @@
 {
   "schemaVersion": 1,
-  "id": "swierkbot",
+  "id": "diamentbot",
   "version": "1.0.0",
-  "name": "SwierkBot",
-  "description": "Automatyczna farma świerku (2x2) oraz DiamentBot (Box PvP) dla Minecraft Java Edition 1.21.8.",
+  "name": "DiamentBot",
+  "description": "DiamentBot (Box PvP) — szybkie kopanie bloków i rud diamentu dla Minecraft Java Edition 1.21.8.",
   "authors": [
-    "SwierkBot"
+    "DiamentBot"
   ],
   "environment": "client",
   "entrypoints": {
     "client": [
-      "pl.swierkbot.SwierkModClient",
       "pl.swierkbot.DiamentModClient"
     ]
   },

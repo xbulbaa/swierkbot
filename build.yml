@@ -1,4 +1,4 @@
-name: Build SwierkBot
+name: Build DiamentBot
 
 on:
   push:
@@ -19,9 +19,10 @@ jobs:
           distribution: 'temurin'
           cache: 'gradle'
 
-      - name: Usuń pozostałe pliki szablonu ExampleMod
+      - name: Usuń pozostałe pliki szablonu ExampleMod i SwierkBot
         run: |
           rm -rf src/main/java/com/example src/client/java/com/example
+          rm -f src/main/java/pl/swierkbot/SwierkModClient.java
           rm -f src/main/resources/*.mixins.json src/client/resources/*.mixins.json
 
       - name: Nadaj uprawnienia dla gradlew
@@ -40,7 +41,7 @@ jobs:
               if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
                   def replacement = rewriteUrl(repo.url)
                   if (replacement != null) {
-                      println "SwierkBot mirror: ${repo.url} -> ${replacement}"
+                      println "DiamentBot mirror: ${repo.url} -> ${replacement}"
                       repo.setUrl(replacement)
                   }
                   def newArtifacts = []
@@ -92,7 +93,7 @@ jobs:
       - name: Udostępnij gotowy plik .jar do pobrania
         uses: actions/upload-artifact@v4
         with:
-          name: swierkbot-1.21.8-jar
+          name: diamentbot-1.21.8-jar
           path: |
             build/libs/*.jar
             !build/libs/*-sources.jar

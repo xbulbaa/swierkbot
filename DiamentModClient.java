@@ -30,8 +30,8 @@ import java.util.*;
 
 /**
  * DiamentBot — Osobny moduł Fabric dla trybu Box PvP (Minecraft Java 1.21.8)
- * Klawisz Start / Stop: H
- * Tryb szybkości: packet (do 16 bloków naraz)
+ * Klawisz Start / Stop: F7
+ * Tryb szybkości: turbo (do 16 bloków naraz)
  *
  * Kopie:
  *  - [TAK] Bloki diamentu (DIAMOND_BLOCK)
@@ -44,7 +44,7 @@ public class DiamentModClient implements ClientModInitializer {
     private static final boolean DIAMOND_AUTO_WALK = true;
     private static final boolean DIAMOND_AVOID_LAVA = false;
     private static final boolean DIAMOND_LOOP = true;
-    private static final String DIAMOND_SPEED_MODE = "packet";
+    private static final String DIAMOND_SPEED_MODE = "turbo";
     private static final int DIAMOND_PARALLEL_LIMIT = 16;
     private static final boolean DIAMOND_MINE_BLOCKS = true;
     private static final boolean DIAMOND_MINE_ORES = true;
@@ -64,7 +64,7 @@ public class DiamentModClient implements ClientModInitializer {
         diamondToggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.swierkbot.diamond_toggle",
                 InputUtil.Type.KEYSYM,
-                GLFW.GLFW_KEY_H,
+                GLFW.GLFW_KEY_F7,
                 "category.swierkbot"
         ));
 
