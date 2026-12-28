@@ -23,7 +23,6 @@ import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
-import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
@@ -34,11 +33,11 @@ import org.lwjgl.glfw.GLFW;
 import java.util.*;
 
 /**
- * DiamentBot — AFK kopanie wybranych surowców (bloki, bloki surowego metalu, rudy, łupek, nether) dla Minecraft Java 1.21.11
+ * DiamentBot — AFK kopanie wybranych surowców (bloki, bloki surowego metalu, rudy, łupek, nether) dla Minecraft Java 1.21.8
  *
  * Wybrane surowce: Diament, Szmaragd, Złoto, Żelazo, Miedź, Węgiel, Redstone, Lazuryt, Netheryt, Kwarc
- * Klawisz Start / Stop: H
- * Tryb kopania: turbo (domyślnie "hold" = trzyma LPM bez spamu pakietów)
+ * Klawisz Start / Stop: F7
+ * Tryb kopania: hold (domyślnie "hold" = trzyma LPM bez spamu pakietów)
  * Auto-wylogowanie (gdy gracz w promieniu <= 15 m): WŁ.
  *
  * Komendy klienckie:
@@ -51,12 +50,12 @@ import java.util.*;
 public class DiamentModClient implements ClientModInitializer {
 
     private static final boolean DIAMOND_MINER_ENABLED = true;
-    private static final int DIAMOND_RADIUS = 10;
+    private static final int DIAMOND_RADIUS = 2;
     private static final boolean DIAMOND_AUTO_WALK = true;
     private static final boolean DIAMOND_AVOID_LAVA = true;
     private static final boolean DIAMOND_LOOP = true;
-    private static final String DIAMOND_SPEED_MODE = "turbo";
-    private static final int DIAMOND_PARALLEL_LIMIT = 16;
+    private static final String DIAMOND_SPEED_MODE = "hold";
+    private static final int DIAMOND_PARALLEL_LIMIT = 2;
     private static final boolean DIAMOND_MINE_BLOCKS = true;
     private static final boolean DIAMOND_MINE_ORES = true;
     private static final boolean COLLECT_DROPS = true;
@@ -65,7 +64,6 @@ public class DiamentModClient implements ClientModInitializer {
     private static final double AUTO_LOGOUT_RADIUS = 15.0;
     private static final String SELECTED_RESOURCES = "Diament, Szmaragd, Złoto, Żelazo, Miedź, Węgiel, Redstone, Lazuryt, Netheryt, Kwarc";
 
-    private static final KeyBinding.Category DIAMOND_CATEGORY = KeyBinding.Category.create(Identifier.of("diamentbot", "main"));
     private static KeyBinding diamondToggleKey;
     private static boolean diamondRunning = false;
     private static boolean autoLogoutEnabled = true;
@@ -85,13 +83,13 @@ public class DiamentModClient implements ClientModInitializer {
         diamondToggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.diamentbot.toggle",
                 InputUtil.Type.KEYSYM,
-                GLFW.GLFW_KEY_H,
-                DIAMOND_CATEGORY
+                GLFW.GLFW_KEY_F7,
+                "category.diamentbot"
         ));
 
         registerCommands();
         ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
-        System.out.println("[DiamentBot] Zaladowano poprawnie! Klawisz: H | Tryb: " + DIAMOND_SPEED_MODE);
+        System.out.println("[DiamentBot] Zaladowano poprawnie! Klawisz: F7 | Tryb: " + DIAMOND_SPEED_MODE);
     }
 
     private void registerCommands() {
@@ -214,7 +212,7 @@ public class DiamentModClient implements ClientModInitializer {
 
         if (!welcomed) {
             welcomed = true;
-            client.player.sendMessage(Text.literal("§b[DiamentBot] §fZaładowany! §bH §f= start/stop | §b/dpos1 /dpos2 §f= strefa | §b/dlogout §f= auto-log (≤" + (int) AUTO_LOGOUT_RADIUS + "m) | Surowce: §b" + SELECTED_RESOURCES), false);
+            client.player.sendMessage(Text.literal("§b[DiamentBot] §fZaładowany! §bF7 §f= start/stop | §b/dpos1 /dpos2 §f= strefa | §b/dlogout §f= auto-log (≤" + (int) AUTO_LOGOUT_RADIUS + "m) | Surowce: §b" + SELECTED_RESOURCES), false);
         }
 
         while (diamondToggleKey.wasPressed()) {
@@ -479,8 +477,8 @@ public class DiamentModClient implements ClientModInitializer {
         if (COLLECT_DROPS) {
             ItemEntity drop = findNearestDiamondDrop(world, player);
             if (drop != null) {
-                Vec3d dropPos = drop.getEntityPos();
-                if (player.getEntityPos().distanceTo(dropPos) > 0.7 && isInsideZoneXZ(drop.getBlockPos())) {
+                Vec3d dropPos = drop.getPos();
+                if (player.getPos().distanceTo(dropPos) > 0.7 && isInsideZoneXZ(drop.getBlockPos())) {
                     walkTowardSafe(client, player, dropPos, dropPos.y > player.getY() + 0.5);
                     return;
                 }

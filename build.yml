@@ -92,13 +92,13 @@ jobs:
           ls -la src/main/java/pl/swierkbot/
           cat src/main/resources/fabric.mod.json
 
-      - name: Zbuduj mod (.jar) dla Minecraft Java 1.21.11
+      - name: Zbuduj mod (.jar) dla Minecraft Java 1.21.8
         run: ./gradlew build --no-daemon
 
       - name: Udostępnij gotowy plik .jar do pobrania
         uses: actions/upload-artifact@v4
         with:
-          name: diamentbot-1.21.11-jar
+          name: diamentbot-1.21.8-jar
           path: |
             build/libs/*.jar
             !build/libs/*-sources.jar
