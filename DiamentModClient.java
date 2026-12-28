@@ -306,6 +306,11 @@ public class DiamentModClient implements ClientModInitializer {
             targetAttemptTicks = 0;
         }
 
+        // Jeśli w międzyczasie zespawnił się drop obok (np. z opóźnieniem serwera) — od razu go podnieś
+        if (tryCollectNearbyDrop(client, player, world, Math.max(8.0, DIAMOND_RADIUS + 2.0))) {
+            return;
+        }
+
         // Limit 15s na wykopanie jednego celu — jeśli się nie udało, pomiń go i kop inny
         if (lockedTarget.equals(timedTarget)) {
             targetAttemptTicks++;
@@ -550,16 +555,21 @@ public class DiamentModClient implements ClientModInitializer {
             return false;
         }
 
-        // Najpierw zbieraj każdy faktycznie leżący item w promieniu
-        if (tryCollectNearbyDrop(client, player, world, Math.max(6.0, DIAMOND_RADIUS))) {
+        // Najpierw zbieraj każdy faktycznie leżący item w dużym promieniu
+        if (tryCollectNearbyDrop(client, player, world, Math.max(8.0, DIAMOND_RADIUS + 2.0))) {
+            pickupTargetPos = null;
+            pickupTicks = 0;
             return true;
         }
 
-        // Jeśli blok przed chwilą pękł, podejdź dokładnie w jego miejsce i poczekaj chwilę aż drop się pojawi/podniesie
+        // Jeśli blok przed chwilą pękł, podejdź dokładnie w jego miejsce i poczekaj chwilę (do ~1.25s na lagu) aż drop się pojawi/podniesie
         if (pickupTargetPos != null) {
             pickupTicks++;
-            double dist = player.getPos().distanceTo(pickupTargetPos);
-            if (pickupTicks >= PICKUP_TIMEOUT_TICKS || (dist <= 1.2 && pickupTicks >= 10)) {
+            double dx = pickupTargetPos.x - player.getX();
+            double dz = pickupTargetPos.z - player.getZ();
+            double distXZ = Math.sqrt(dx * dx + dz * dz);
+            double dy = pickupTargetPos.y - player.getY();
+            if (pickupTicks >= PICKUP_TIMEOUT_TICKS || (distXZ <= 0.65 && Math.abs(dy) <= 1.5 && pickupTicks >= 25)) {
                 pickupTargetPos = null;
                 pickupTicks = 0;
                 resetMovementKeys(client);
@@ -567,13 +577,13 @@ public class DiamentModClient implements ClientModInitializer {
             }
             releaseAttackKey(client);
             stopMining(client);
-            if (dist > 1.0) {
-                walkToward(client, player, pickupTargetPos, pickupTargetPos.y > player.getY() + 0.5 || player.horizontalCollision);
+            if (distXZ > 0.55) {
+                walkToward(client, player, pickupTargetPos, dy > 0.5 || player.horizontalCollision);
             } else {
                 resetMovementKeys(client);
             }
             if (player.age % 10 == 0) {
-                sendActionBar(client, "Podchodzę po drop (" + String.format("%.1f", dist) + " m) | Wykopano: " + diamondMinedCount);
+                sendActionBar(client, "Podchodzę po drop (" + String.format("%.1f", distXZ) + " m) | Wykopano: " + diamondMinedCount);
             }
             return true;
         }
@@ -593,8 +603,13 @@ public class DiamentModClient implements ClientModInitializer {
         }
 
         Vec3d dropPos = drop.getPos();
-        double dist = player.getPos().distanceTo(dropPos);
-        if (dist <= 0.65 || dist > maxDist) {
+        double dx = dropPos.x - player.getX();
+        double dz = dropPos.z - player.getZ();
+        double distXZ = Math.sqrt(dx * dx + dz * dz);
+        double dy = dropPos.y - player.getY();
+        double dist3D = Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+        if (dist3D > maxDist) {
             timedDropUuid = null;
             dropAttemptTicks = 0;
             return false;
@@ -616,20 +631,30 @@ public class DiamentModClient implements ClientModInitializer {
 
         releaseAttackKey(client);
         stopMining(client);
-        walkToward(client, player, dropPos, dropPos.y > player.getY() + 0.5 || player.horizontalCollision);
+
+        // Stoimy już praktycznie na itemie — poczekaj aż serwer odda go do EQ (zamiast odbiegać)
+        if (distXZ <= 0.45 && Math.abs(dy) <= 1.2) {
+            resetMovementKeys(client);
+        } else {
+            walkToward(client, player, dropPos, dy > 0.5 || player.horizontalCollision);
+        }
+
         if (player.age % 10 == 0) {
-            sendActionBar(client, "Zbieram item (" + String.format("%.1f", dist) + " m) | Wykopano: " + diamondMinedCount);
+            sendActionBar(client, "Zbieram item (" + String.format("%.1f", distXZ) + " m) | Wykopano: " + diamondMinedCount);
         }
         return true;
     }
 
     private ItemEntity findNearestDiamondDrop(ClientWorld world, ClientPlayerEntity player) {
-        Box searchBox = new Box(player.getBlockPos()).expand(Math.max(6.0, DIAMOND_RADIUS), 4.0, Math.max(6.0, DIAMOND_RADIUS));
+        double rXZ = Math.max(8.0, DIAMOND_RADIUS + 2.0);
+        double rY = Math.max(6.0, DIAMOND_RADIUS);
+        Box searchBox = new Box(player.getBlockPos()).expand(rXZ, rY, rXZ);
         ItemEntity best = null;
         double bestDist = Double.MAX_VALUE;
         for (Entity entity : world.getOtherEntities(player, searchBox)) {
             if (!(entity instanceof ItemEntity itemEntity)) continue;
             if (skippedDrops.containsKey(itemEntity.getUuid())) continue;
+            if (DIAMOND_AVOID_LAVA && world.getBlockState(itemEntity.getBlockPos()).isOf(Blocks.LAVA)) continue;
             double d = player.squaredDistanceTo(itemEntity);
             if (d < bestDist) {
                 bestDist = d;
@@ -734,9 +759,21 @@ public class DiamentModClient implements ClientModInitializer {
     }
 
     private void walkToward(MinecraftClient client, ClientPlayerEntity player, Vec3d target, boolean jump) {
-        smoothLookAtHorizontal(player, target, 24.0f);
-        client.options.forwardKey.setPressed(true);
-        client.options.jumpKey.setPressed(jump);
+        Vec3d eyes = player.getEyePos();
+        double dx = target.x - eyes.x;
+        double dz = target.z - eyes.z;
+        float desiredYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+        float deltaYaw = MathHelper.wrapDegrees(desiredYaw - player.getYaw());
+        smoothLookAtHorizontal(player, target, 45.0f);
+
+        // Idź do przodu dopiero gdy postać patrzy w stronę celu (żeby nie odchodzić od dropu za plecami)
+        if (Math.abs(deltaYaw) <= 45.0f) {
+            client.options.forwardKey.setPressed(true);
+            client.options.jumpKey.setPressed(jump);
+        } else {
+            client.options.forwardKey.setPressed(false);
+            client.options.jumpKey.setPressed(false);
+        }
     }
 
     private void resetMovementKeys(MinecraftClient client) {
