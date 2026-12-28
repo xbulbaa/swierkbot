@@ -3,7 +3,7 @@
   "id": "diamentbot",
   "version": "1.0.0",
   "name": "DiamentBot",
-  "description": "DiamentBot (Box PvP) — szybkie kopanie bloków i rud diamentu dla Minecraft Java Edition 1.21.8.",
+  "description": "DiamentBot (Box PvP) — szybkie kopanie bloków i rud diamentu dla Minecraft Java Edition 1.21.11.",
   "authors": [
     "DiamentBot"
   ],
@@ -14,8 +14,8 @@
     ]
   },
   "depends": {
-    "fabricloader": ">=0.16.14",
-    "minecraft": "~1.21.8",
+    "fabricloader": ">=0.18.1",
+    "minecraft": "~1.21.11",
     "java": ">=21",
     "fabric-api": "*"
   }

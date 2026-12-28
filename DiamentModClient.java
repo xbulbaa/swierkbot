@@ -1,6 +1,8 @@
 package pl.swierkbot;
 
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.minecraft.block.BlockState;
@@ -20,57 +22,165 @@ import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
+import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.*;
 
 /**
- * DiamentBot — Osobny moduł Fabric dla trybu Box PvP (Minecraft Java 1.21.8)
- * Klawisz Start / Stop: F7
- * Tryb szybkości: turbo (do 16 bloków naraz)
+ * DiamentBot — AFK kopanie bloków i rud diamentu (Box PvP) dla Minecraft Java 1.21.11
  *
- * Kopie:
- *  - [TAK] Bloki diamentu (DIAMOND_BLOCK)
- *  - [TAK] Rudy diamentu (DIAMOND_ORE / DEEPSLATE_DIAMOND_ORE)
+ * Klawisz Start / Stop: H
+ * Tryb kopania: hold (domyślnie "hold" = trzyma LPM bez spamu pakietów)
+ *
+ * Komendy klienckie (wyznaczanie strefy, za którą bot nie wyjdzie):
+ *   /dpos1  (lub /diament pos1)  — ustaw 1. narożnik strefy
+ *   /dpos2  (lub /diament pos2)  — ustaw 2. narożnik strefy
+ *   /dclear (lub /diament clear) — usuń strefę
+ *   /diament info                — pokaż strefę, tryb i liczbę wykopanych bloków
  */
 public class DiamentModClient implements ClientModInitializer {
 
     private static final boolean DIAMOND_MINER_ENABLED = true;
-    private static final int DIAMOND_RADIUS = 10;
+    private static final int DIAMOND_RADIUS = 6;
     private static final boolean DIAMOND_AUTO_WALK = true;
-    private static final boolean DIAMOND_AVOID_LAVA = false;
+    private static final boolean DIAMOND_AVOID_LAVA = true;
     private static final boolean DIAMOND_LOOP = true;
-    private static final String DIAMOND_SPEED_MODE = "turbo";
-    private static final int DIAMOND_PARALLEL_LIMIT = 16;
+    private static final String DIAMOND_SPEED_MODE = "hold";
+    private static final int DIAMOND_PARALLEL_LIMIT = 8;
     private static final boolean DIAMOND_MINE_BLOCKS = true;
     private static final boolean DIAMOND_MINE_ORES = true;
     private static final boolean COLLECT_DROPS = true;
     private static final boolean STOP_ON_FULL_INVENTORY = true;
     private static final int MIN_PICKAXE_DURABILITY = 10;
 
+    private static final KeyBinding.Category DIAMOND_CATEGORY = KeyBinding.Category.create(Identifier.of("diamentbot", "main"));
     private static KeyBinding diamondToggleKey;
     private static boolean diamondRunning = false;
     private static boolean welcomed = false;
     private static int diamondMinedCount = 0;
     private static int diamondScanCooldown = 0;
+    private static BlockPos lockedTarget = null;
     private static BlockPos activeDigPos = null;
     private static final Map<BlockPos, Float> diamondBreakProgress = new HashMap<>();
+
+    // Strefa wyznaczona przez gracza komendami /dpos1 i /dpos2
+    private static BlockPos zonePos1 = null;
+    private static BlockPos zonePos2 = null;
 
     @Override
     public void onInitializeClient() {
         diamondToggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.diamentbot.toggle",
                 InputUtil.Type.KEYSYM,
-                GLFW.GLFW_KEY_F7,
-                "category.diamentbot"
+                GLFW.GLFW_KEY_H,
+                DIAMOND_CATEGORY
         ));
 
+        registerCommands();
         ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
-        System.out.println("[DiamentBot] Zaladowano poprawnie! Klawisz: F7");
+        System.out.println("[DiamentBot] Zaladowano poprawnie! Klawisz: H | Tryb: " + DIAMOND_SPEED_MODE);
+    }
+
+    private void registerCommands() {
+        ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
+            dispatcher.register(ClientCommandManager.literal("dpos1")
+                    .executes(ctx -> setZonePos1(ctx.getSource().getPlayer())));
+            dispatcher.register(ClientCommandManager.literal("dpos2")
+                    .executes(ctx -> setZonePos2(ctx.getSource().getPlayer())));
+            dispatcher.register(ClientCommandManager.literal("dclear")
+                    .executes(ctx -> clearZone(ctx.getSource().getPlayer())));
+
+            dispatcher.register(ClientCommandManager.literal("diament")
+                    .then(ClientCommandManager.literal("pos1")
+                            .executes(ctx -> setZonePos1(ctx.getSource().getPlayer())))
+                    .then(ClientCommandManager.literal("pos2")
+                            .executes(ctx -> setZonePos2(ctx.getSource().getPlayer())))
+                    .then(ClientCommandManager.literal("clear")
+                            .executes(ctx -> clearZone(ctx.getSource().getPlayer())))
+                    .then(ClientCommandManager.literal("info")
+                            .executes(ctx -> showZoneInfo(ctx.getSource().getPlayer()))));
+        });
+    }
+
+    private int setZonePos1(ClientPlayerEntity player) {
+        if (player == null) return 0;
+        zonePos1 = player.getBlockPos();
+        player.sendMessage(Text.literal("§b[DiamentBot] §fUstawiono §bPOS1§f: "
+                + zonePos1.getX() + ", " + zonePos1.getY() + ", " + zonePos1.getZ()
+                + (zonePos2 != null ? " §a(strefa aktywna!)" : " §7(teraz wpisz /dpos2)")), false);
+        return 1;
+    }
+
+    private int setZonePos2(ClientPlayerEntity player) {
+        if (player == null) return 0;
+        zonePos2 = player.getBlockPos();
+        player.sendMessage(Text.literal("§b[DiamentBot] §fUstawiono §bPOS2§f: "
+                + zonePos2.getX() + ", " + zonePos2.getY() + ", " + zonePos2.getZ()
+                + (zonePos1 != null ? " §a(strefa aktywna — bot nie wyjdzie poza ten obszar!)" : " §7(teraz wpisz /dpos1)")), false);
+        return 1;
+    }
+
+    private int clearZone(ClientPlayerEntity player) {
+        if (player == null) return 0;
+        zonePos1 = null;
+        zonePos2 = null;
+        player.sendMessage(Text.literal("§b[DiamentBot] §fStrefa usunięta."), false);
+        return 1;
+    }
+
+    private int showZoneInfo(ClientPlayerEntity player) {
+        if (player == null) return 0;
+        if (!hasZone()) {
+            player.sendMessage(Text.literal("§b[DiamentBot] §fBrak strefy. Ustaw ją: §b/dpos1 §fi §b/dpos2§f. Wykopano: §b" + diamondMinedCount), false);
+            return 1;
+        }
+        int minX = Math.min(zonePos1.getX(), zonePos2.getX());
+        int maxX = Math.max(zonePos1.getX(), zonePos2.getX());
+        int minZ = Math.min(zonePos1.getZ(), zonePos2.getZ());
+        int maxZ = Math.max(zonePos1.getZ(), zonePos2.getZ());
+        player.sendMessage(Text.literal("§b[DiamentBot] §fStan: " + (diamondRunning ? "§aWŁ." : "§cWYŁ.")
+                + " §f| Tryb: §b" + DIAMOND_SPEED_MODE
+                + " §f| Strefa X:§7" + minX + ".." + maxX + " §fZ:§7" + minZ + ".." + maxZ
+                + " §f| Wykopano: §b" + diamondMinedCount), false);
+        return 1;
+    }
+
+    private boolean hasZone() {
+        return zonePos1 != null && zonePos2 != null;
+    }
+
+    private boolean isInsideZoneXZ(BlockPos pos) {
+        if (!hasZone()) return true;
+        int minX = Math.min(zonePos1.getX(), zonePos2.getX());
+        int maxX = Math.max(zonePos1.getX(), zonePos2.getX());
+        int minZ = Math.min(zonePos1.getZ(), zonePos2.getZ());
+        int maxZ = Math.max(zonePos1.getZ(), zonePos2.getZ());
+        return pos.getX() >= minX && pos.getX() <= maxX
+                && pos.getZ() >= minZ && pos.getZ() <= maxZ;
+    }
+
+    private boolean isInsideZoneXZ(double x, double z, double margin) {
+        if (!hasZone()) return true;
+        int minX = Math.min(zonePos1.getX(), zonePos2.getX());
+        int maxX = Math.max(zonePos1.getX(), zonePos2.getX());
+        int minZ = Math.min(zonePos1.getZ(), zonePos2.getZ());
+        int maxZ = Math.max(zonePos1.getZ(), zonePos2.getZ());
+        return x >= minX + margin && x <= maxX + 1.0 - margin
+                && z >= minZ + margin && z <= maxZ + 1.0 - margin;
+    }
+
+    private Vec3d getZoneCenter(double y) {
+        int minX = Math.min(zonePos1.getX(), zonePos2.getX());
+        int maxX = Math.max(zonePos1.getX(), zonePos2.getX());
+        int minZ = Math.min(zonePos1.getZ(), zonePos2.getZ());
+        int maxZ = Math.max(zonePos1.getZ(), zonePos2.getZ());
+        return new Vec3d((minX + maxX + 1) / 2.0, y, (minZ + maxZ + 1) / 2.0);
     }
 
     private void onClientTick(MinecraftClient client) {
@@ -81,7 +191,7 @@ public class DiamentModClient implements ClientModInitializer {
 
         if (!welcomed) {
             welcomed = true;
-            client.player.sendMessage(Text.literal("§b[DiamentBot] §fZaładowany! Naciśnij §bF7 §fżeby włączyć/wyłączyć."), false);
+            client.player.sendMessage(Text.literal("§b[DiamentBot] §fZaładowany! §bH §f= start/stop | §b/dpos1 §f§b/dpos2 §f= strefa | §b/dclear §f= usuń"), false);
         }
 
         while (diamondToggleKey.wasPressed()) {
@@ -91,10 +201,11 @@ public class DiamentModClient implements ClientModInitializer {
                 diamondRunning = true;
                 diamondMinedCount = 0;
                 diamondScanCooldown = 0;
+                lockedTarget = null;
                 activeDigPos = null;
                 diamondBreakProgress.clear();
-                sendActionBar(client, "DiamentBot START (" + DIAMOND_SPEED_MODE.toUpperCase()
-                        + ") — promień " + DIAMOND_RADIUS + " kratek!");
+                sendActionBar(client, "DiamentBot START (" + DIAMOND_SPEED_MODE.toUpperCase() + ")"
+                        + (hasZone() ? " — strefa aktywna!" : " — brak strefy (/dpos1, /dpos2)"));
             } else {
                 stopDiamondBot(client, "DiamentBot ZATRZYMANY. Wykopano: " + diamondMinedCount);
             }
@@ -106,7 +217,7 @@ public class DiamentModClient implements ClientModInitializer {
     }
 
     private void stopDiamondBot(MinecraftClient client, String message) {
-        if (client.getNetworkHandler() != null && client.player != null) {
+        if (client.getNetworkHandler() != null && client.player != null && !diamondBreakProgress.isEmpty()) {
             for (BlockPos p : diamondBreakProgress.keySet()) {
                 Direction face = getBestHitFace(client.player, p);
                 client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
@@ -114,7 +225,9 @@ public class DiamentModClient implements ClientModInitializer {
             }
         }
         diamondBreakProgress.clear();
+        lockedTarget = null;
         diamondRunning = false;
+        releaseAttackKey(client);
         stopMining(client);
         resetMovementKeys(client);
         sendActionBar(client, message);
@@ -132,11 +245,31 @@ public class DiamentModClient implements ClientModInitializer {
             return;
         }
         if (pickaxeStatus == 2) {
-            // Daj 1 tick serwerowi na zsynchronizowanie nowo wybranego kilofa
+            releaseAttackKey(client);
             return;
         }
 
-        if (activeDigPos == null && diamondBreakProgress.isEmpty() && diamondScanCooldown > 0) {
+        // Jeśli gracz znalazł się poza wyznaczoną strefą — wróć do środka strefy
+        if (hasZone() && !isInsideZoneXZ(player.getBlockPos())) {
+            releaseAttackKey(client);
+            stopMining(client);
+            lockedTarget = null;
+            Vec3d center = getZoneCenter(player.getY());
+            smoothLookAtHorizontal(player, center, 20.0f);
+            client.options.forwardKey.setPressed(true);
+            client.options.jumpKey.setPressed(player.horizontalCollision);
+            if (player.age % 10 == 0) {
+                sendActionBar(client, "Wracam do wyznaczonej strefy...");
+            }
+            return;
+        }
+
+        if (DIAMOND_SPEED_MODE.equals("hold")) {
+            tickDiamondHoldKey(client, player, world);
+            return;
+        }
+
+        if (lockedTarget == null && activeDigPos == null && diamondBreakProgress.isEmpty() && diamondScanCooldown > 0) {
             diamondScanCooldown--;
             return;
         }
@@ -147,43 +280,74 @@ public class DiamentModClient implements ClientModInitializer {
             return;
         }
 
-        // Tryb NORMALNY (klasyczny vanilla z natychmiastowym łańcuchem)
-        for (int chain = 0; chain < 4; chain++) {
+        // Tryb NORMALNY (vanilla)
+        tickDiamondHoldKey(client, player, world);
+    }
+
+    /**
+     * Tryb AFK bezpieczny dla anty-cheatu:
+     * - Nie wysyła żadnych ręcznych pakietów niszczenia bloków!
+     * - Namierza jeden blok diamentu i TRZYMA cały czas lewy przycisk myszy (attackKey)
+     *   aż blok faktycznie zostanie wykopany, potem od razu bierze następny.
+     */
+    private void tickDiamondHoldKey(MinecraftClient client, ClientPlayerEntity player, ClientWorld world) {
+        // Sprawdź, czy obecnie zablokowany blok nadal jest diamentem w strefie
+        if (lockedTarget != null) {
+            BlockState lockedState = world.getBlockState(lockedTarget);
+            if (!isDiamondTarget(lockedState)) {
+                diamondMinedCount++;
+                lockedTarget = null;
+                diamondScanCooldown = 0;
+            } else if (!isInsideZoneXZ(lockedTarget) || (DIAMOND_AVOID_LAVA && hasLavaNeighbor(world, lockedTarget))) {
+                releaseAttackKey(client);
+                lockedTarget = null;
+            }
+        }
+
+        // Jeśli nie mamy zablokowanego celu, znajdź najbliższy diament w strefie
+        if (lockedTarget == null) {
+            if (diamondScanCooldown > 0) {
+                diamondScanCooldown--;
+                releaseAttackKey(client);
+                return;
+            }
             List<BlockPos> targets = findDiamondTargets(world, player);
             if (targets.isEmpty()) {
+                releaseAttackKey(client);
                 handleNoDiamondsFound(client, player, world);
                 return;
             }
+            lockedTarget = targets.get(0);
+        }
 
-            BlockPos closest = targets.get(0);
-            Vec3d center = Vec3d.ofCenter(closest);
-            double dist = player.getEyePos().distanceTo(center);
+        Vec3d aimPoint = Vec3d.ofCenter(lockedTarget);
+        double dist = player.getEyePos().distanceTo(aimPoint);
 
-            if (dist <= 4.5) {
-                resetMovementKeys(client);
-                mineBlock(client, player, closest);
-                if (!isDiamondTarget(world.getBlockState(closest))) {
-                    diamondMinedCount++;
-                    diamondScanCooldown = 0;
-                    stopMining(client);
-                    continue;
-                }
-                if (player.age % 4 == 0) {
-                    sendActionBar(client, "Kopię diamenty! W pobliżu: " + targets.size() + " | Wykopano: " + diamondMinedCount);
-                }
-                return;
+        if (dist <= 4.4) {
+            resetMovementKeys(client);
+            smoothLookAt(player, aimPoint, 32.0f, 26.0f);
+            // Trzymamy cały czas przycisk kopania dopiero gdy celownik jest na bloku diamentu
+            if (isAimedAt(player, aimPoint, 18.0f)) {
+                client.options.attackKey.setPressed(true);
+            } else {
+                releaseAttackKey(client);
             }
 
-            stopMining(client);
-            walkOrWaitForDiamond(client, player, closest, center, dist);
+            if (player.age % 6 == 0) {
+                sendActionBar(client, "Kopię AFK (trzymam LPM) | Wykopano: " + diamondMinedCount
+                        + (hasZone() ? " | Strefa OK" : ""));
+            }
             return;
         }
+
+        // Cel jest dalej niż 4.4 kratki — puść LPM i podejdź (nie wychodząc poza strefę)
+        releaseAttackKey(client);
+        walkOrWaitForDiamond(client, player, lockedTarget, aimPoint, dist);
     }
 
     private void tickDiamondFastPackets(MinecraftClient client, ClientPlayerEntity player, ClientWorld world, int maxParallel) {
         if (client.getNetworkHandler() == null) return;
 
-        // Usuń bloki już wykopane lub poza zasięgiem 4.5 kratki
         Iterator<Map.Entry<BlockPos, Float>> it = diamondBreakProgress.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry<BlockPos, Float> entry = it.next();
@@ -191,7 +355,7 @@ public class DiamentModClient implements ClientModInitializer {
             if (!isDiamondTarget(world.getBlockState(p))) {
                 diamondMinedCount++;
                 it.remove();
-            } else if (player.getEyePos().distanceTo(Vec3d.ofCenter(p)) > 4.55) {
+            } else if (!isInsideZoneXZ(p) || player.getEyePos().distanceTo(Vec3d.ofCenter(p)) > 4.55) {
                 Direction face = getBestHitFace(player, p);
                 client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
                         PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK, p, face));
@@ -205,7 +369,6 @@ public class DiamentModClient implements ClientModInitializer {
             return;
         }
 
-        // Wyślij START_DESTROY_BLOCK dla wszystkich najbliższych bloków naraz
         int inRangeCount = 0;
         for (BlockPos pos : targets) {
             double d = player.getEyePos().distanceTo(Vec3d.ofCenter(pos));
@@ -219,11 +382,10 @@ public class DiamentModClient implements ClientModInitializer {
             }
         }
 
-        // Licz dokładny postęp co tick i natychmiast wysyłaj STOP_DESTROY_BLOCK (0 ms opóźnienia!)
         if (!diamondBreakProgress.isEmpty()) {
             resetMovementKeys(client);
             BlockPos lookTarget = diamondBreakProgress.keySet().iterator().next();
-            lookAt(player, Vec3d.ofCenter(lookTarget));
+            smoothLookAt(player, Vec3d.ofCenter(lookTarget), 35.0f, 30.0f);
             player.swingHand(Hand.MAIN_HAND);
 
             List<BlockPos> finished = new ArrayList<>();
@@ -253,13 +415,12 @@ public class DiamentModClient implements ClientModInitializer {
             }
 
             if (player.age % 4 == 0) {
-                sendActionBar(client, "MEGA DIAMENTY (" + DIAMOND_SPEED_MODE.toUpperCase() + ") — naraz: "
+                sendActionBar(client, "DIAMENTY (" + DIAMOND_SPEED_MODE.toUpperCase() + ") — naraz: "
                         + Math.max(1, diamondBreakProgress.size()) + " | W zasięgu: " + inRangeCount + " | Wykopano: " + diamondMinedCount);
             }
             return;
         }
 
-        // Najbliższy blok diamentu jest poza zasięgiem ręki — podejdź
         if (!targets.isEmpty()) {
             BlockPos closest = targets.get(0);
             Vec3d center = Vec3d.ofCenter(closest);
@@ -269,13 +430,14 @@ public class DiamentModClient implements ClientModInitializer {
     }
 
     private void handleNoDiamondsFound(MinecraftClient client, ClientPlayerEntity player, ClientWorld world) {
+        releaseAttackKey(client);
         stopMining(client);
         if (COLLECT_DROPS) {
             ItemEntity drop = findNearestDiamondDrop(world, player);
             if (drop != null) {
-                Vec3d dropPos = drop.getPos();
-                if (player.getPos().distanceTo(dropPos) > 0.7) {
-                    walkToward(client, player, dropPos, dropPos.y > player.getY() + 0.5);
+                Vec3d dropPos = drop.getEntityPos();
+                if (player.getEntityPos().distanceTo(dropPos) > 0.7 && isInsideZoneXZ(drop.getBlockPos())) {
+                    walkTowardSafe(client, player, dropPos, dropPos.y > player.getY() + 0.5);
                     return;
                 }
             }
@@ -287,13 +449,14 @@ public class DiamentModClient implements ClientModInitializer {
         }
         diamondScanCooldown = 3;
         if (player.age % 20 == 0) {
-            sendActionBar(client, "Szukam diamentów (promień " + DIAMOND_RADIUS + ") — wykopano: " + diamondMinedCount);
+            sendActionBar(client, "Czekam na diamenty" + (hasZone() ? " w strefie" : " (promień " + DIAMOND_RADIUS + ")")
+                    + " | Wykopano: " + diamondMinedCount);
         }
     }
 
     private void walkOrWaitForDiamond(MinecraftClient client, ClientPlayerEntity player, BlockPos closest, Vec3d center, double dist) {
-        if (DIAMOND_AUTO_WALK) {
-            walkToward(client, player, center, closest.getY() > player.getY() + 0.4);
+        if (DIAMOND_AUTO_WALK && isInsideZoneXZ(closest)) {
+            walkTowardSafe(client, player, center, closest.getY() > player.getY() + 0.4 || player.horizontalCollision);
             if (player.age % 10 == 0) {
                 sendActionBar(client, "Podchodzę do diamentu (" + String.format("%.1f", dist) + " m) | Wykopano: " + diamondMinedCount);
             }
@@ -301,9 +464,10 @@ public class DiamentModClient implements ClientModInitializer {
         }
         resetMovementKeys(client);
         if (!DIAMOND_LOOP) {
-            stopDiamondBot(client, "Koniec diamentów w zasięgu ręki. Wykopano: " + diamondMinedCount);
+            stopDiamondBot(client, "Koniec diamentów w zasięgu. Wykopano: " + diamondMinedCount);
             return;
         }
+        lockedTarget = null;
         diamondScanCooldown = 4;
     }
 
@@ -317,6 +481,7 @@ public class DiamentModClient implements ClientModInitializer {
             for (int dy = -r; dy <= r; dy++) {
                 for (int dz = -r; dz <= r; dz++) {
                     BlockPos p = origin.add(dx, dy, dz);
+                    if (!isInsideZoneXZ(p)) continue;
                     if (!isDiamondTarget(world.getBlockState(p))) continue;
                     if (DIAMOND_AVOID_LAVA && hasLavaNeighbor(world, p)) continue;
                     found.add(p);
@@ -353,6 +518,7 @@ public class DiamentModClient implements ClientModInitializer {
         double bestDist = Double.MAX_VALUE;
         for (Entity entity : world.getOtherEntities(player, searchBox)) {
             if (!(entity instanceof ItemEntity itemEntity)) continue;
+            if (!isInsideZoneXZ(itemEntity.getBlockPos())) continue;
             ItemStack stack = itemEntity.getStack();
             if (!stack.isOf(Items.DIAMOND) && !stack.isOf(Items.DIAMOND_BLOCK)) continue;
             double d = player.squaredDistanceTo(itemEntity);
@@ -390,7 +556,7 @@ public class DiamentModClient implements ClientModInitializer {
             if (!stack.isIn(ItemTags.PICKAXES)) continue;
 
             int rank = pickaxeRank(stack.getItem());
-            if (rank >= 99) continue; // Tylko żelazny / diamentowy / netherite
+            if (rank >= 99) continue;
 
             int remaining = stack.isDamageable() ? stack.getMaxDamage() - stack.getDamage() : Integer.MAX_VALUE;
             if (remaining <= MIN_PICKAXE_DURABILITY) continue;
@@ -429,17 +595,8 @@ public class DiamentModClient implements ClientModInitializer {
         return 99;
     }
 
-    private void mineBlock(MinecraftClient client, ClientPlayerEntity player, BlockPos pos) {
-        if (client.interactionManager == null) return;
-        Direction face = getBestHitFace(player, pos);
-        lookAt(player, Vec3d.ofCenter(pos));
-        if (!pos.equals(activeDigPos)) {
-            client.interactionManager.cancelBlockBreaking();
-            activeDigPos = pos;
-            client.interactionManager.attackBlock(pos, face);
-        }
-        client.interactionManager.updateBlockBreakingProgress(pos, face);
-        player.swingHand(Hand.MAIN_HAND);
+    private void releaseAttackKey(MinecraftClient client) {
+        client.options.attackKey.setPressed(false);
     }
 
     private void stopMining(MinecraftClient client) {
@@ -467,12 +624,23 @@ public class DiamentModClient implements ClientModInitializer {
         return dz > 0 ? Direction.SOUTH : Direction.NORTH;
     }
 
-    private void walkToward(MinecraftClient client, ClientPlayerEntity player, Vec3d target, boolean jump) {
-        Vec3d eyes = player.getEyePos();
-        double dx = target.x - eyes.x;
-        double dz = target.z - eyes.z;
-        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        player.setYaw(yaw);
+    private void walkTowardSafe(MinecraftClient client, ClientPlayerEntity player, Vec3d target, boolean jump) {
+        smoothLookAtHorizontal(player, target, 24.0f);
+
+        if (hasZone()) {
+            double dx = target.x - player.getX();
+            double dz = target.z - player.getZ();
+            double len = Math.sqrt(dx * dx + dz * dz);
+            if (len > 0.001) {
+                double nextX = player.getX() + (dx / len) * 0.55;
+                double nextZ = player.getZ() + (dz / len) * 0.55;
+                if (!isInsideZoneXZ(nextX, nextZ, 0.2)) {
+                    resetMovementKeys(client);
+                    return;
+                }
+            }
+        }
+
         client.options.forwardKey.setPressed(true);
         client.options.jumpKey.setPressed(jump);
     }
@@ -482,18 +650,45 @@ public class DiamentModClient implements ClientModInitializer {
         client.options.jumpKey.setPressed(false);
     }
 
-    private void lookAt(ClientPlayerEntity player, Vec3d target) {
+    private void smoothLookAtHorizontal(ClientPlayerEntity player, Vec3d target, float maxYawStep) {
+        Vec3d eyes = player.getEyePos();
+        double dx = target.x - eyes.x;
+        double dz = target.z - eyes.z;
+        float desiredYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+        float deltaYaw = MathHelper.wrapDegrees(desiredYaw - player.getYaw());
+        player.setYaw(player.getYaw() + MathHelper.clamp(deltaYaw, -maxYawStep, maxYawStep));
+    }
+
+    private void smoothLookAt(ClientPlayerEntity player, Vec3d target, float maxYawStep, float maxPitchStep) {
         Vec3d eyes = player.getEyePos();
         double dx = target.x - eyes.x;
         double dy = target.y - eyes.y;
         double dz = target.z - eyes.z;
         double distXZ = Math.sqrt(dx * dx + dz * dz);
 
-        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        float pitch = (float) -Math.toDegrees(Math.atan2(dy, distXZ));
+        float desiredYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+        float desiredPitch = (float) -Math.toDegrees(Math.atan2(dy, distXZ));
 
-        player.setYaw(yaw);
-        player.setPitch(pitch);
+        float deltaYaw = MathHelper.wrapDegrees(desiredYaw - player.getYaw());
+        float deltaPitch = desiredPitch - player.getPitch();
+
+        player.setYaw(player.getYaw() + MathHelper.clamp(deltaYaw, -maxYawStep, maxYawStep));
+        player.setPitch(MathHelper.clamp(player.getPitch() + MathHelper.clamp(deltaPitch, -maxPitchStep, maxPitchStep), -90.0f, 90.0f));
+    }
+
+    private boolean isAimedAt(ClientPlayerEntity player, Vec3d target, float maxAngleDeg) {
+        Vec3d eyes = player.getEyePos();
+        double dx = target.x - eyes.x;
+        double dy = target.y - eyes.y;
+        double dz = target.z - eyes.z;
+        double distXZ = Math.sqrt(dx * dx + dz * dz);
+
+        float desiredYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+        float desiredPitch = (float) -Math.toDegrees(Math.atan2(dy, distXZ));
+
+        float deltaYaw = Math.abs(MathHelper.wrapDegrees(desiredYaw - player.getYaw()));
+        float deltaPitch = Math.abs(desiredPitch - player.getPitch());
+        return deltaYaw <= maxAngleDeg && deltaPitch <= maxAngleDeg;
     }
 
     private void sendActionBar(MinecraftClient client, String message) {

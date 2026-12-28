@@ -1,8 +1,14 @@
-DiamentBot (tylko diamenty - Box PvP) - Minecraft Java 1.21.11 (Fabric)
-Klawisz Start/Stop: H | Tryb: packet | Promien: 6 kratek
+DiamentBot (AFK kopanie diamentow - Box PvP) - Minecraft Java 1.21.11 (Fabric)
+Klawisz Start/Stop: H | Tryb: hold | Promien: 6 kratek
 
-1. Rozpakuj ten ZIP i wrzuc pliki z zachowaniem folderow do swojego repozytorium na GitHub (np. nowego z szablonu FabricMC/fabric-example-mod albo obecnego) -> Commit changes.
+Komendy w grze (wyznaczanie strefy, za ktora bot nie wyjdzie):
+  /dpos1  (lub /diament pos1)  - ustaw 1. naroznik strefy
+  /dpos2  (lub /diament pos2)  - ustaw 2. naroznik strefy
+  /dclear (lub /diament clear) - usun strefe
+  /diament info                - pokaz strefe i ile wykopano
+
+1. Rozpakuj ten ZIP i wrzuc pliki z zachowaniem folderow do swojego repozytorium na GitHub -> Commit changes.
 2. Wejdz w zakladke "Actions" -> poczekaj 1-2 min na zielony znaczek przy "Build DiamentBot" -> pobierz "diamentbot-1.21.11-jar" z sekcji "Artifacts".
 3. Rozpakuj pobrany plik i wrzuc SAM plik diamentbot-1.21.11-1.0.0.jar prosto do folderu mods/ (bez podfolderu Artifacts/, bez -sources.jar).
 4. Odpal Minecraft Java (Fabric 1.21.11 + Fabric API).
-5. W grze wez zelazny, diamentowy lub netherite kilof i nacisnij H!
+5. W grze wez zelazny, diamentowy lub netherite kilof, wyznacz strefe (/dpos1 i /dpos2) i nacisnij H!
