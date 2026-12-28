@@ -1,6 +1,6 @@
 DiamentBot (AFK kopanie surowcow - Box PvP) - Minecraft Java 1.21.8 (Fabric)
-Klawisz Start/Stop: F7 | Tryb: normal | Promien: 2 kratek
-Surowce: diamond, emerald, gold, iron, copper, coal, lapis, redstone, netherite, quartz (blok + ruda + deepslate + surowy blok)
+Klawisz Start/Stop: H | Tryb: hold | Promien: 6 kratek
+Surowce: diamond (blok + ruda + deepslate + surowy blok)
 Auto-wylogowanie: TAK (gdy gracz <= 15 kratek)
 
 Komendy w grze:
@@ -14,4 +14,4 @@ Komendy w grze:
 2. Wejdz w zakladke "Actions" -> poczekaj 1-2 min na zielony znaczek przy "Build DiamentBot" -> pobierz "diamentbot-1.21.8-jar" z sekcji "Artifacts".
 3. Rozpakuj pobrany plik i wrzuc SAM plik diamentbot-1.21.8-1.0.0.jar prosto do folderu mods/ (bez podfolderu Artifacts/, bez -sources.jar).
 4. Odpal Minecraft Java (Fabric 1.21.8 + Fabric API).
-5. W grze wez zelazny, diamentowy lub netherite kilof, wyznacz strefe (/dpos1 i /dpos2) i nacisnij F7!
+5. W grze wez zelazny, diamentowy lub netherite kilof, wyznacz strefe (/dpos1 i /dpos2) i nacisnij H!
