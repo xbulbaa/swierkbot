@@ -37,8 +37,8 @@ import java.util.*;
 /**
  * DiamentBot — AFK kopanie wybranych surowców (bloki, bloki surowego metalu, rudy, łupek, nether) dla Minecraft Java 1.21.8
  *
- * Wybrane surowce: Diament
- * Klawisz Start / Stop: H
+ * Wybrane surowce: Diament, Szmaragd, Złoto, Żelazo, Miedź, Węgiel, Redstone, Lazuryt, Netheryt, Kwarc
+ * Klawisz Start / Stop: F7
  * Tryb kopania: hold (domyślnie "hold" = trzyma LPM bez spamu pakietów)
  * Auto-wylogowanie (gdy gracz w promieniu <= 15 m): WŁ.
  *
@@ -48,14 +48,14 @@ import java.util.*;
  */
 public class DiamentModClient implements ClientModInitializer {
 
-    private static final String MOD_VERSION = "1.2.0";
+    private static final String MOD_VERSION = "1.3.0";
     private static final boolean DIAMOND_MINER_ENABLED = true;
-    private static final int DIAMOND_RADIUS = 6;
+    private static final int DIAMOND_RADIUS = 12;
     private static final boolean DIAMOND_AUTO_WALK = true;
     private static final boolean DIAMOND_AVOID_LAVA = true;
     private static final boolean DIAMOND_LOOP = true;
     private static final String DIAMOND_SPEED_MODE = "hold";
-    private static final int DIAMOND_PARALLEL_LIMIT = 8;
+    private static final int DIAMOND_PARALLEL_LIMIT = 2;
     private static final boolean DIAMOND_MINE_BLOCKS = true;
     private static final boolean DIAMOND_MINE_ORES = true;
     private static final boolean COLLECT_DROPS = true;
@@ -67,16 +67,18 @@ public class DiamentModClient implements ClientModInitializer {
     private static final int DROP_TIMEOUT_TICKS = 100; // 5 sekund na dojście do itemu
     private static final int DROP_SKIP_COOLDOWN_TICKS = 200; // 10 sekund przerwy dla nieosiągalnego itemu
     private static final int PICKUP_TIMEOUT_TICKS = 80; // 4 sekundy na podejście w miejsce wykopanego bloku
-    private static final double WALK_CLOSE_DIST_XZ = 1.65; // podchodź blisko rudy zamiast stać 4.4 kratki dalej
+    private static final double WALK_CLOSE_DIST_XZ = 1.25; // podchodź tuż pod samą rudę
     private static final double MINE_REACH = 4.35;
     private static final int STUCK_DIG_TICKS = 10; // po 0.5 s przy ścianie zacznij przekopywać przeszkodę
     private static final int STUCK_SKIP_TICKS = 90; // po 4.5 s bez ruchu zmień cel na osiągalną rudę
-    private static final String SELECTED_RESOURCES = "Diament";
+    private static final String SELECTED_RESOURCES = "Diament, Szmaragd, Złoto, Żelazo, Miedź, Węgiel, Redstone, Lazuryt, Netheryt, Kwarc";
 
     private static KeyBinding diamondToggleKey;
     private static boolean diamondRunning = false;
     private static boolean autoLogoutEnabled = true;
     private static boolean welcomed = false;
+    private static boolean announcedNoOres = false;
+    private static int lastChatReportTick = -200;
     private static int diamondMinedCount = 0;
     private static int diamondScanCooldown = 0;
     private static BlockPos lockedTarget = null;
@@ -99,13 +101,14 @@ public class DiamentModClient implements ClientModInitializer {
         diamondToggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.diamentbot.toggle",
                 InputUtil.Type.KEYSYM,
-                GLFW.GLFW_KEY_H,
+                GLFW.GLFW_KEY_F7,
                 "category.diamentbot"
         ));
 
         registerCommands();
-        ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
-        System.out.println("[DiamentBot v" + MOD_VERSION + "] Zaladowano poprawnie! Klawisz: H | Tryb: " + DIAMOND_SPEED_MODE);
+        // START_CLIENT_TICK uruchamia się PRZED KeyboardInput.tick() — dzięki temu W/spacja/sprint działają natychmiast
+        ClientTickEvents.START_CLIENT_TICK.register(this::onClientTick);
+        System.out.println("[DiamentBot v" + MOD_VERSION + "] Zaladowano poprawnie! Klawisz: F7 | Tryb: " + DIAMOND_SPEED_MODE + " | AutoWalk: " + DIAMOND_AUTO_WALK);
     }
 
     private void registerCommands() {
@@ -147,7 +150,14 @@ public class DiamentModClient implements ClientModInitializer {
 
         if (!welcomed) {
             welcomed = true;
-            client.player.sendMessage(Text.literal("§b[DiamentBot v" + MOD_VERSION + "] §fZaładowany! §bH §f= start/stop | §b/dlogout §f= auto-log (≤" + (int) AUTO_LOGOUT_RADIUS + "m) | Surowce: §b" + SELECTED_RESOURCES), false);
+            client.player.sendMessage(Text.literal("§a§l========================================"), false);
+            client.player.sendMessage(Text.literal("§a§l[DiamentBot v" + MOD_VERSION + " — NOWA WERSJA AKTYWNA!]"), false);
+            client.player.sendMessage(Text.literal("§fKlawisz: §bF7 §f| Ruch W: " + (DIAMOND_AUTO_WALK ? "§aTAK" : "§cNIE")
+                    + " §f| Promień: §b" + DIAMOND_RADIUS + " §f| Tryb: §b" + DIAMOND_SPEED_MODE), false);
+            client.player.sendMessage(Text.literal("§fSurowce: §b" + SELECTED_RESOURCES
+                    + " §f| Rudy: " + (DIAMOND_MINE_ORES ? "§aTAK" : "§cNIE")
+                    + " §f| Bloki: " + (DIAMOND_MINE_BLOCKS ? "§aTAK" : "§cNIE")), false);
+            client.player.sendMessage(Text.literal("§a§l========================================"), false);
         }
 
         while (diamondToggleKey.wasPressed()) {
@@ -155,6 +165,8 @@ public class DiamentModClient implements ClientModInitializer {
                 sendActionBar(client, "DiamentBot jest wyłączony w konfiguracji.");
             } else if (!diamondRunning) {
                 diamondRunning = true;
+                announcedNoOres = false;
+                lastChatReportTick = -200;
                 diamondMinedCount = 0;
                 diamondScanCooldown = 0;
                 lockedTarget = null;
@@ -171,9 +183,12 @@ public class DiamentModClient implements ClientModInitializer {
                 packetStartTicks.clear();
                 skippedTargets.clear();
                 skippedDrops.clear();
-                sendActionBar(client, "DiamentBot v" + MOD_VERSION + " START (" + DIAMOND_SPEED_MODE.toUpperCase() + ") — surowce: " + SELECTED_RESOURCES);
+                client.player.sendMessage(Text.literal("§a[DiamentBot v" + MOD_VERSION + "] §fSTART! Szukam w promieniu §b" + DIAMOND_RADIUS
+                        + " §fkratek | Ruch W: " + (DIAMOND_AUTO_WALK ? "§aWŁ." : "§cWYŁ.")
+                        + " §f| Surowce: §b" + SELECTED_RESOURCES), false);
+                sendActionBar(client, "DiamentBot v" + MOD_VERSION + " START (" + DIAMOND_SPEED_MODE.toUpperCase() + ")");
             } else {
-                stopDiamondBot(client, "DiamentBot ZATRZYMANY. Wykopano: " + diamondMinedCount);
+                stopDiamondBot(client, "DiamentBot v" + MOD_VERSION + " ZATRZYMANY. Wykopano: " + diamondMinedCount);
             }
         }
 
@@ -207,6 +222,9 @@ public class DiamentModClient implements ClientModInitializer {
         releaseAttackKey(client);
         stopMining(client);
         resetMovementKeys(client);
+        if (client.player != null) {
+            client.player.sendMessage(Text.literal("§e[DiamentBot v" + MOD_VERSION + "] §f" + message), false);
+        }
         sendActionBar(client, message);
     }
 
@@ -242,7 +260,7 @@ public class DiamentModClient implements ClientModInitializer {
 
         int pickaxeStatus = equipBestPickaxe(client);
         if (pickaxeStatus == 0) {
-            stopDiamondBot(client, "Brak żelaznego/diamentowego/netherite kilofa (wyr. > " + MIN_PICKAXE_DURABILITY + ")!");
+            stopDiamondBot(client, "Brak kilofa w EQ (wytrzymałość > " + MIN_PICKAXE_DURABILITY + ")!");
             return;
         }
         if (pickaxeStatus == 2) {
@@ -315,14 +333,25 @@ public class DiamentModClient implements ClientModInitializer {
             List<BlockPos> targets = findDiamondTargets(world, player);
             if (targets.isEmpty()) {
                 releaseAttackKey(client);
+                if (!announcedNoOres) {
+                    announcedNoOres = true;
+                    player.sendMessage(Text.literal("§e[DiamentBot v" + MOD_VERSION + "] §fNie widzę żadnych wybranych surowców (" + SELECTED_RESOURCES + ") w promieniu §b" + DIAMOND_RADIUS + " §fkratek!"), false);
+                }
                 handleNoDiamondsFound(client, player, world);
                 return;
             }
+            announcedNoOres = false;
             lockedTarget = targets.get(0);
             timedTarget = lockedTarget;
             targetAttemptTicks = 0;
             lastWalkPos = null;
             walkStuckTicks = 0;
+            if (player.age - lastChatReportTick >= 100) {
+                lastChatReportTick = player.age;
+                double dFirst = player.getEyePos().distanceTo(Vec3d.ofCenter(lockedTarget));
+                player.sendMessage(Text.literal("§b[DiamentBot v" + MOD_VERSION + "] §fCel: §f" + lockedTarget.getX() + ", " + lockedTarget.getY() + ", " + lockedTarget.getZ()
+                        + " (" + String.format("%.1f", dFirst) + " m) — znaleziono: " + targets.size()), false);
+            }
         }
 
         // Jeśli tuż obok leży świeży drop — od razu go podnieś
@@ -418,7 +447,9 @@ public class DiamentModClient implements ClientModInitializer {
             boolean shouldJump = dy > 0.65 || (player.horizontalCollision && canStepUp(world, player, aimPoint));
             applyWalkKeys(client, player, aimPoint, shouldJump, distXZ > 2.4);
             if (player.age % 8 == 0) {
-                sendActionBar(client, (dist3D <= MINE_REACH ? "Podchodzę i kopię" : "Idę do rudy")
+                String wFlag = client.options.forwardKey.isPressed() ? "W=ON" : "W=OBRÓT";
+                sendActionBar(client, "[v" + MOD_VERSION + "] " + wFlag + " | "
+                        + (dist3D <= MINE_REACH ? "Podchodzę i kopię" : "Idę do rudy")
                         + " (" + String.format("%.1f", distXZ) + " m) | Wykopano: " + diamondMinedCount);
             }
             return;
@@ -636,17 +667,17 @@ public class DiamentModClient implements ClientModInitializer {
     }
 
     private boolean isDiamondTarget(BlockState state) {
-        if (DIAMOND_MINE_BLOCKS && (state.isOf(Blocks.DIAMOND_BLOCK))) {
+        if (DIAMOND_MINE_BLOCKS && (state.isOf(Blocks.DIAMOND_BLOCK) || state.isOf(Blocks.EMERALD_BLOCK) || state.isOf(Blocks.GOLD_BLOCK) || state.isOf(Blocks.RAW_GOLD_BLOCK) || state.isOf(Blocks.IRON_BLOCK) || state.isOf(Blocks.RAW_IRON_BLOCK) || state.isOf(Blocks.COPPER_BLOCK) || state.isOf(Blocks.RAW_COPPER_BLOCK) || state.isOf(Blocks.COAL_BLOCK) || state.isOf(Blocks.REDSTONE_BLOCK) || state.isOf(Blocks.LAPIS_BLOCK) || state.isOf(Blocks.NETHERITE_BLOCK) || state.isOf(Blocks.QUARTZ_BLOCK))) {
             return true;
         }
-        if (DIAMOND_MINE_ORES && (state.isOf(Blocks.DIAMOND_ORE) || state.isOf(Blocks.DEEPSLATE_DIAMOND_ORE))) {
+        if (DIAMOND_MINE_ORES && (state.isOf(Blocks.DIAMOND_ORE) || state.isOf(Blocks.DEEPSLATE_DIAMOND_ORE) || state.isOf(Blocks.EMERALD_ORE) || state.isOf(Blocks.DEEPSLATE_EMERALD_ORE) || state.isOf(Blocks.GOLD_ORE) || state.isOf(Blocks.DEEPSLATE_GOLD_ORE) || state.isOf(Blocks.NETHER_GOLD_ORE) || state.isOf(Blocks.IRON_ORE) || state.isOf(Blocks.DEEPSLATE_IRON_ORE) || state.isOf(Blocks.COPPER_ORE) || state.isOf(Blocks.DEEPSLATE_COPPER_ORE) || state.isOf(Blocks.COAL_ORE) || state.isOf(Blocks.DEEPSLATE_COAL_ORE) || state.isOf(Blocks.REDSTONE_ORE) || state.isOf(Blocks.DEEPSLATE_REDSTONE_ORE) || state.isOf(Blocks.LAPIS_ORE) || state.isOf(Blocks.DEEPSLATE_LAPIS_ORE) || state.isOf(Blocks.ANCIENT_DEBRIS) || state.isOf(Blocks.NETHER_QUARTZ_ORE))) {
             return true;
         }
         return false;
     }
 
     private boolean isTargetDropItem(ItemStack stack) {
-        return stack.isOf(Items.DIAMOND) || stack.isOf(Items.DIAMOND_BLOCK) || stack.isOf(Items.DIAMOND_ORE) || stack.isOf(Items.DEEPSLATE_DIAMOND_ORE);
+        return stack.isOf(Items.DIAMOND) || stack.isOf(Items.DIAMOND_BLOCK) || stack.isOf(Items.DIAMOND_ORE) || stack.isOf(Items.DEEPSLATE_DIAMOND_ORE) || stack.isOf(Items.EMERALD) || stack.isOf(Items.EMERALD_BLOCK) || stack.isOf(Items.EMERALD_ORE) || stack.isOf(Items.DEEPSLATE_EMERALD_ORE) || stack.isOf(Items.RAW_GOLD) || stack.isOf(Items.GOLD_INGOT) || stack.isOf(Items.GOLD_NUGGET) || stack.isOf(Items.GOLD_BLOCK) || stack.isOf(Items.RAW_GOLD_BLOCK) || stack.isOf(Items.GOLD_ORE) || stack.isOf(Items.DEEPSLATE_GOLD_ORE) || stack.isOf(Items.NETHER_GOLD_ORE) || stack.isOf(Items.RAW_IRON) || stack.isOf(Items.IRON_INGOT) || stack.isOf(Items.IRON_BLOCK) || stack.isOf(Items.RAW_IRON_BLOCK) || stack.isOf(Items.IRON_ORE) || stack.isOf(Items.DEEPSLATE_IRON_ORE) || stack.isOf(Items.RAW_COPPER) || stack.isOf(Items.COPPER_INGOT) || stack.isOf(Items.COPPER_BLOCK) || stack.isOf(Items.RAW_COPPER_BLOCK) || stack.isOf(Items.COPPER_ORE) || stack.isOf(Items.DEEPSLATE_COPPER_ORE) || stack.isOf(Items.COAL) || stack.isOf(Items.COAL_BLOCK) || stack.isOf(Items.COAL_ORE) || stack.isOf(Items.DEEPSLATE_COAL_ORE) || stack.isOf(Items.REDSTONE) || stack.isOf(Items.REDSTONE_BLOCK) || stack.isOf(Items.REDSTONE_ORE) || stack.isOf(Items.DEEPSLATE_REDSTONE_ORE) || stack.isOf(Items.LAPIS_LAZULI) || stack.isOf(Items.LAPIS_BLOCK) || stack.isOf(Items.LAPIS_ORE) || stack.isOf(Items.DEEPSLATE_LAPIS_ORE) || stack.isOf(Items.NETHERITE_BLOCK) || stack.isOf(Items.ANCIENT_DEBRIS) || stack.isOf(Items.NETHERITE_SCRAP) || stack.isOf(Items.NETHERITE_INGOT) || stack.isOf(Items.QUARTZ) || stack.isOf(Items.QUARTZ_BLOCK) || stack.isOf(Items.NETHER_QUARTZ_ORE);
     }
 
     private boolean hasLavaNeighbor(ClientWorld world, BlockPos pos) {
@@ -843,6 +874,9 @@ public class DiamentModClient implements ClientModInitializer {
         if (item == Items.NETHERITE_PICKAXE) return 1;
         if (item == Items.DIAMOND_PICKAXE) return 2;
         if (item == Items.IRON_PICKAXE) return 3;
+        if (item == Items.STONE_PICKAXE) return 4;
+        if (item == Items.GOLDEN_PICKAXE) return 5;
+        if (item == Items.WOODEN_PICKAXE) return 6;
         return 99;
     }
 
@@ -913,10 +947,14 @@ public class DiamentModClient implements ClientModInitializer {
         // Sprawdzaj kąt PO obrocie kamery, żeby postać ruszała od razu
         float remainingYaw = Math.abs(MathHelper.wrapDegrees(desiredYaw - player.getYaw()));
 
-        if (remainingYaw <= 50.0f) {
+        if (remainingYaw <= 60.0f) {
             client.options.forwardKey.setPressed(true);
             client.options.jumpKey.setPressed(jump);
-            client.options.sprintKey.setPressed(sprint && remainingYaw <= 28.0f);
+            boolean doSprint = sprint && remainingYaw <= 32.0f && player.getHungerManager().getFoodLevel() > 6;
+            client.options.sprintKey.setPressed(doSprint);
+            if (doSprint) {
+                player.setSprinting(true);
+            }
         } else {
             client.options.forwardKey.setPressed(false);
             client.options.jumpKey.setPressed(false);
