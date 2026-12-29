@@ -7,6 +7,7 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallba
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
@@ -44,11 +45,11 @@ import java.nio.file.Path;
 import java.util.*;
 
 /**
- * DiamentBot v1.9.2 — Kopanie rud, swobodny tryb TURBO (kopie wszystko bez tunelu, prawdziwy licznik),
- * TUNEL WxH, zaznaczanie obszaru i GUI w Minecraft (1.21.8)
+ * DiamentBot v1.9.4 — Poprawki pod Box PvP (obszar ignoruje Y, regeneracja rud, celowanie 1 tick),
+ * kopanie rud i bloków rud, swobodny tryb TURBO (bez tunelu, prawdziwy licznik) i GUI (1.21.8)
  *
  * Domyślne klawisze (do zmiany w GUI lub w Opcje -> Sterowanie):
- *   Start / Stop: H
+ *   Start / Stop: F7
  *   Otwórz GUI:   O
  *   Zmień tryb:   M (RUDY / TUNEL / TURBO)
  *
@@ -64,7 +65,7 @@ import java.util.*;
  */
 public class DiamentModClient implements ClientModInitializer {
 
-    private static final String MOD_VERSION = "1.9.2";
+    private static final String MOD_VERSION = "1.9.4";
     private static final boolean DIAMOND_MINER_ENABLED = true;
     private static final boolean STOP_ON_FULL_INVENTORY = true;
     private static final int MIN_PICKAXE_DURABILITY = 10;
@@ -72,7 +73,7 @@ public class DiamentModClient implements ClientModInitializer {
     private static final int TARGET_TIMEOUT_TICKS = 100; // 5 sekund na jeden blok — potem kopie następny!
     private static final int SKIP_COOLDOWN_TICKS = 600; // 30 sekund przerwy zanim wróci do pominiętego bloku
     private static final int SERVER_CONFIRM_TIMEOUT_TICKS = 22; // ~1.1 s na potwierdzenie rozbicia bloku przez serwer
-    private static final String SELECTED_RESOURCES = "Diament";
+    private static final String SELECTED_RESOURCES = "Diament, Szmaragd, Złoto, Żelazo, Miedź, Węgiel, Redstone, Lazuryt, Netheryt, Kwarc";
 
     private static final Path CONFIG_PATH = FabricLoader.getInstance().getConfigDir().resolve("diamentbot.properties");
 
@@ -84,7 +85,7 @@ public class DiamentModClient implements ClientModInitializer {
     private static int turboParallel = 1; // domyślnie 1 = pewne rozbicie każdego bloku na każdym serwerze (1 - 6 w GUI)
     private static int tunnelWidth = 3; // 1 - 5
     private static int tunnelHeight = 3; // 2 - 5
-    private static int scanRadius = 12; // 4 - 24 (zasięg szukania rud / bloków)
+    private static int scanRadius = 4; // 4 - 32 (zasięg szukania rud / bloków)
     private static boolean mineNearbyOres = true; // w trybie TUNEL wykopuje też widoczne rudy w zasięgu
     private static boolean autoLogoutEnabled = true;
     private static double autoLogoutRadius = 15.0; // 3 - 50
@@ -96,6 +97,7 @@ public class DiamentModClient implements ClientModInitializer {
 
     // --- Zaznaczony obszar (bot nie może z niego wyjść ani kopać poza nim) ---
     private static boolean areaEnabled = false;
+    private static boolean areaIgnoreY = true; // domyślnie ignoruj wysokość Y (kluczowe na płaskich kopalniach Box PvP!)
     private static BlockPos areaPos1 = null;
     private static BlockPos areaPos2 = null;
 
@@ -116,13 +118,15 @@ public class DiamentModClient implements ClientModInitializer {
 
     private static BlockPos lockedTarget = null;
     private static int targetAttemptTicks = 0;
+    private static int aimHoldTicks = 0; // czeka 1 tick na celowniku, żeby serwer znał nasz kąt patrzenia przed START_DESTROY_BLOCK
     private static int breakCooldown = 0;
     // Bloki pominięte czasowo (po 5 s bez rozbicia lub gdy serwer odrzucił rozbicie) -> tick wygaśnięcia
     private static final Map<BlockPos, Integer> skippedCooldowns = new HashMap<>();
     private static final Map<BlockPos, Float> packetProgress = new HashMap<>();
     private static final Map<BlockPos, Integer> packetStartTicks = new HashMap<>();
-    // Bloki, dla których wysłano STOP_DESTROY_BLOCK i czekamy na faktyczne zniknięcie ze świata
+    // Bloki, dla których wysłano STOP_DESTROY_BLOCK i czekamy na faktyczne zniknięcie LUB podmianę (Box PvP regeneracja!)
     private static final Map<BlockPos, Integer> pendingVerifyBreaks = new HashMap<>();
+    private static final Map<BlockPos, Block> pendingVerifyBlocks = new HashMap<>();
     private static final Random RANDOM = new Random();
     private static int currentTick = 0;
     private static BlockPos turboWalkTarget = null;
@@ -134,7 +138,7 @@ public class DiamentModClient implements ClientModInitializer {
         diamondToggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.diamentbot.toggle",
                 InputUtil.Type.KEYSYM,
-                GLFW.GLFW_KEY_H,
+                GLFW.GLFW_KEY_F7,
                 "category.diamentbot"
         ));
         openGuiKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
@@ -152,7 +156,7 @@ public class DiamentModClient implements ClientModInitializer {
 
         registerCommands();
         ClientTickEvents.START_CLIENT_TICK.register(this::onClientTick);
-        System.out.println("[DiamentBot v" + MOD_VERSION + "] Zaladowano! Tryb: " + botMode + " | GUI: O | Start/Stop: H");
+        System.out.println("[DiamentBot v" + MOD_VERSION + "] Zaladowano! Tryb: " + botMode + " | GUI: O | Start/Stop: F7");
     }
 
     private static void loadConfig() {
@@ -176,13 +180,14 @@ public class DiamentModClient implements ClientModInitializer {
                     : MathHelper.clamp(parseInt(props.getProperty("turboParallel"), turboParallel), 1, 6);
             tunnelWidth = MathHelper.clamp(parseInt(props.getProperty("tunnelWidth"), tunnelWidth), 1, 5);
             tunnelHeight = MathHelper.clamp(parseInt(props.getProperty("tunnelHeight"), tunnelHeight), 2, 5);
-            scanRadius = MathHelper.clamp(parseInt(props.getProperty("scanRadius"), scanRadius), 4, 24);
+            scanRadius = MathHelper.clamp(parseInt(props.getProperty("scanRadius"), scanRadius), 4, 32);
             mineNearbyOres = Boolean.parseBoolean(props.getProperty("mineNearbyOres", String.valueOf(mineNearbyOres)));
             autoLogoutEnabled = Boolean.parseBoolean(props.getProperty("autoLogoutEnabled", String.valueOf(autoLogoutEnabled)));
             autoLogoutRadius = MathHelper.clamp(parseDouble(props.getProperty("autoLogoutRadius"), autoLogoutRadius), 3.0, 50.0);
             avoidLava = Boolean.parseBoolean(props.getProperty("avoidLava", String.valueOf(avoidLava)));
             collectDrops = Boolean.parseBoolean(props.getProperty("collectDrops", "false"));
             areaEnabled = Boolean.parseBoolean(props.getProperty("areaEnabled", "false"));
+            areaIgnoreY = Boolean.parseBoolean(props.getProperty("areaIgnoreY", "true"));
             areaPos1 = parseBlockPos(props.getProperty("areaPos1"));
             areaPos2 = parseBlockPos(props.getProperty("areaPos2"));
 
@@ -241,6 +246,7 @@ public class DiamentModClient implements ClientModInitializer {
         props.setProperty("avoidLava", String.valueOf(avoidLava));
         props.setProperty("collectDrops", String.valueOf(collectDrops));
         props.setProperty("areaEnabled", String.valueOf(areaEnabled));
+        props.setProperty("areaIgnoreY", String.valueOf(areaIgnoreY));
         props.setProperty("areaPos1", areaPos1 != null ? formatBlockPos(areaPos1) : "");
         props.setProperty("areaPos2", areaPos2 != null ? formatBlockPos(areaPos2) : "");
         props.setProperty("blockFilterMode", blockFilterMode);
@@ -335,9 +341,10 @@ public class DiamentModClient implements ClientModInitializer {
 
     private static boolean isPosInsideArea(BlockPos pos) {
         if (!hasValidArea()) return true;
-        return pos.getX() >= getAreaMinX() && pos.getX() <= getAreaMaxX()
-                && pos.getY() >= getAreaMinY() && pos.getY() <= getAreaMaxY()
+        boolean insideXZ = pos.getX() >= getAreaMinX() && pos.getX() <= getAreaMaxX()
                 && pos.getZ() >= getAreaMinZ() && pos.getZ() <= getAreaMaxZ();
+        if (!insideXZ) return false;
+        return areaIgnoreY || (pos.getY() >= getAreaMinY() && pos.getY() <= getAreaMaxY());
     }
 
     private static boolean isPlayerInsideArea(Vec3d pos) {
@@ -359,7 +366,7 @@ public class DiamentModClient implements ClientModInitializer {
         int sx = getAreaMaxX() - getAreaMinX() + 1;
         int sy = getAreaMaxY() - getAreaMinY() + 1;
         int sz = getAreaMaxZ() - getAreaMinZ() + 1;
-        return sx + "x" + sy + "x" + sz;
+        return areaIgnoreY ? (sx + "x(całe Y)x" + sz) : (sx + "x" + sy + "x" + sz);
     }
 
     private static String getTunnelLabel() {
@@ -467,6 +474,17 @@ public class DiamentModClient implements ClientModInitializer {
                                         }
                                         return 1;
                                     }))
+                            .then(ClientCommandManager.literal("ignorey")
+                                    .executes(ctx -> {
+                                        areaIgnoreY = !areaIgnoreY;
+                                        saveConfig();
+                                        ClientPlayerEntity p = ctx.getSource().getPlayer();
+                                        if (p != null) {
+                                            p.sendMessage(Text.literal("§b[DiamentBot] §fIgnorowanie Y (Box PvP): "
+                                                    + (areaIgnoreY ? "§aTAK (cała wysokość)" : "§cNIE (tylko Y Pos1-Pos2)")), false);
+                                        }
+                                        return 1;
+                                    }))
                             .then(ClientCommandManager.literal("info")
                                     .executes(ctx -> {
                                         ClientPlayerEntity p = ctx.getSource().getPlayer();
@@ -474,7 +492,8 @@ public class DiamentModClient implements ClientModInitializer {
                                             p.sendMessage(Text.literal("§b[DiamentBot] §fObszar: "
                                                     + (hasValidArea() ? "§aWŁ." : "§cWYŁ.")
                                                     + " §f| " + getAreaSummary()
-                                                    + " §7| P1=" + (areaPos1 != null ? formatBlockPos(areaPos1) : "-")
+                                                    + " §7| IgnorujY=" + (areaIgnoreY ? "TAK" : "NIE")
+                                                    + " | P1=" + (areaPos1 != null ? formatBlockPos(areaPos1) : "-")
                                                     + " P2=" + (areaPos2 != null ? formatBlockPos(areaPos2) : "-")), false);
                                         }
                                         return 1;
@@ -666,8 +685,8 @@ public class DiamentModClient implements ClientModInitializer {
     private void spawnAreaOutlineParticles(ClientWorld world, ClientPlayerEntity player) {
         int minX = getAreaMinX();
         int maxX = getAreaMaxX() + 1;
-        int minY = getAreaMinY();
-        int maxY = getAreaMaxY() + 1;
+        double minY = areaIgnoreY ? Math.floor(player.getY()) : getAreaMinY();
+        double maxY = areaIgnoreY ? Math.floor(player.getY()) + 3.0 : getAreaMaxY() + 1;
         int minZ = getAreaMinZ();
         int maxZ = getAreaMaxZ() + 1;
 
@@ -684,7 +703,7 @@ public class DiamentModClient implements ClientModInitializer {
             }
         }
         // Środek krawędzi poziomych na wysokości gracza
-        double py = MathHelper.clamp(player.getY() + 0.5, minY, maxY);
+        double py = areaIgnoreY ? (player.getY() + 0.5) : MathHelper.clamp(player.getY() + 0.5, minY, maxY);
         int step = Math.max(1, Math.max(maxX - minX, maxZ - minZ) / 6);
         for (int x = minX; x <= maxX; x += step) {
             if (player.squaredDistanceTo(x, py, minZ) <= 32 * 32) {
@@ -704,7 +723,7 @@ public class DiamentModClient implements ClientModInitializer {
         }
     }
 
-    // Jedyne miejsce, gdzie rośnie licznik wykopanych bloków — tylko po FAKTYCZNYM zniknięciu bloku w świecie!
+    // Jedyne miejsce, gdzie rośnie licznik wykopanych bloków — po faktycznym zniknięciu LUB podmianie typu bloku (regeneracja na Box PvP!)
     private static void verifyPendingBreaks(ClientWorld world, ClientPlayerEntity player) {
         if (pendingVerifyBreaks.isEmpty()) return;
         Iterator<Map.Entry<BlockPos, Integer>> it = pendingVerifyBreaks.entrySet().iterator();
@@ -712,16 +731,21 @@ public class DiamentModClient implements ClientModInitializer {
             Map.Entry<BlockPos, Integer> entry = it.next();
             BlockPos pos = entry.getKey();
             int sentAt = entry.getValue();
-            if (!isTunnelBreakable(world, pos)) {
+            Block origBlock = pendingVerifyBlocks.get(pos);
+            Block curBlock = world.getBlockState(pos).getBlock();
+            boolean changedType = origBlock != null && curBlock != origBlock;
+            if (!isTunnelBreakable(world, pos) || changedType) {
                 minedBlocksCount++;
                 if (!announcedFirstBreak && player != null) {
                     announcedFirstBreak = true;
                     player.sendMessage(Text.literal("§a[DiamentBot v" + MOD_VERSION + "] §fPierwszy blok wykopany i potwierdzony przez serwer! (" + getModeDisplay() + ")"), false);
                 }
+                pendingVerifyBlocks.remove(pos);
                 it.remove();
             } else if (currentTick - sentAt >= SERVER_CONFIRM_TIMEOUT_TICKS) {
                 // Serwer nie potwierdził rozbicia — pomiń blok na 30s żeby nie utknąć w pętli!
                 skipBlockTemporarily(pos);
+                pendingVerifyBlocks.remove(pos);
                 it.remove();
             }
         }
@@ -737,11 +761,13 @@ public class DiamentModClient implements ClientModInitializer {
         lockedTarget = null;
         turboWalkTarget = null;
         targetAttemptTicks = 0;
+        aimHoldTicks = 0;
         breakCooldown = 0;
         skippedCooldowns.clear();
         packetProgress.clear();
         packetStartTicks.clear();
         pendingVerifyBreaks.clear();
+        pendingVerifyBlocks.clear();
         diamondRunning = true;
 
         String areaTxt = hasValidArea() ? " §f| Obszar: §a" + getAreaSummary() : "";
@@ -750,6 +776,9 @@ public class DiamentModClient implements ClientModInitializer {
             if ("RUDY".equals(botMode)) {
                 int oreCount = countOresInRange(client.world, player, scanRadius);
                 extra = " §f| Widocznych rud (" + scanRadius + "m): §a" + oreCount;
+                if (oreCount == 0 && hasValidArea()) {
+                    extra += " §e(sprawdź zakładkę Obszar lub zwiększ zasięg!)";
+                }
             } else if ("TURBO".equals(botMode)) {
                 extra = " §f| Kopie WSZYSTKO wokół (bez tunelu), naraz: §b" + turboParallel;
             }
@@ -772,10 +801,12 @@ public class DiamentModClient implements ClientModInitializer {
         packetProgress.clear();
         packetStartTicks.clear();
         pendingVerifyBreaks.clear();
+        pendingVerifyBlocks.clear();
         skippedCooldowns.clear();
         lockedTarget = null;
         turboWalkTarget = null;
         targetAttemptTicks = 0;
+        aimHoldTicks = 0;
         breakCooldown = 0;
         diamondRunning = false;
         if (client.interactionManager != null) {
@@ -865,6 +896,7 @@ public class DiamentModClient implements ClientModInitializer {
         packetStartTicks.clear();
         lockedTarget = null;
         targetAttemptTicks = 0;
+        aimHoldTicks = 0;
     }
 
     // =========================================================================
@@ -1170,6 +1202,7 @@ public class DiamentModClient implements ClientModInitializer {
                 client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
                         PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK, pos, face));
                 pendingVerifyBreaks.put(pos, currentTick);
+                pendingVerifyBlocks.put(pos, state.getBlock());
                 sentStop.add(pos);
             } else {
                 packetProgress.put(pos, nextProg);
@@ -1194,6 +1227,7 @@ public class DiamentModClient implements ClientModInitializer {
             skipBlockTemporarily(target);
             lockedTarget = null;
             targetAttemptTicks = 0;
+            aimHoldTicks = 0;
             return;
         }
         targetAttemptTicks++;
@@ -1205,14 +1239,22 @@ public class DiamentModClient implements ClientModInitializer {
             packetStartTicks.remove(target);
             lockedTarget = null;
             targetAttemptTicks = 0;
+            aimHoldTicks = 0;
             sendActionBar(client, "[v" + MOD_VERSION + "] Pominięto blok po 5s — kopię następny!");
             return;
         }
         resetMovementKeys(client);
         Vec3d aimPoint = Vec3d.ofCenter(target);
         smoothLookAt(player, aimPoint, 75.0f, 65.0f);
-        if (!packetProgress.containsKey(target) && !isAimedAt(player, aimPoint, 35.0f)) {
-            return;
+        if (!packetProgress.containsKey(target)) {
+            if (!isAimedAt(player, aimPoint, 25.0f)) {
+                aimHoldTicks = 0;
+                return;
+            }
+            if (aimHoldTicks < 1) {
+                aimHoldTicks++;
+                return;
+            }
         }
         Direction face = getBestHitFace(world, player, target);
         if (!packetProgress.containsKey(target)) {
@@ -1220,6 +1262,7 @@ public class DiamentModClient implements ClientModInitializer {
                     PlayerActionC2SPacket.Action.START_DESTROY_BLOCK, target, face));
             packetProgress.put(target, 0.0f);
             packetStartTicks.put(target, currentTick);
+            aimHoldTicks = 0;
             player.swingHand(Hand.MAIN_HAND);
             return;
         }
@@ -1229,14 +1272,15 @@ public class DiamentModClient implements ClientModInitializer {
         float delta = Math.max(0.0f, targetState.calcBlockBreakingDelta(player, world, target)) * mineSpeedFactor;
         float nextProg = packetProgress.getOrDefault(target, 0.0f) + delta;
         if (nextProg >= 1.0f) {
-            smoothLookAt(player, aimPoint, 180.0f, 180.0f);
             client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
                     PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK, target, face));
             pendingVerifyBreaks.put(target, currentTick);
+            pendingVerifyBlocks.put(target, targetState.getBlock());
             packetProgress.remove(target);
             packetStartTicks.remove(target);
             lockedTarget = null;
             targetAttemptTicks = 0;
+            aimHoldTicks = 0;
         } else {
             packetProgress.put(target, nextProg);
         }
@@ -1258,6 +1302,7 @@ public class DiamentModClient implements ClientModInitializer {
             }
             lockedTarget = null;
             targetAttemptTicks = 0;
+            aimHoldTicks = 0;
         }
 
         if (breakCooldown > 0) {
@@ -1276,12 +1321,14 @@ public class DiamentModClient implements ClientModInitializer {
             skipBlockTemporarily(target);
             lockedTarget = null;
             targetAttemptTicks = 0;
+            aimHoldTicks = 0;
             return;
         }
 
         if (lockedTarget == null) {
             lockedTarget = target;
             targetAttemptTicks = 0;
+            aimHoldTicks = 0;
         }
 
         // Po 5 sekundach bez wykopania bloku — od razu pomiń i kop następny!
@@ -1294,6 +1341,7 @@ public class DiamentModClient implements ClientModInitializer {
             packetStartTicks.remove(lockedTarget);
             lockedTarget = null;
             targetAttemptTicks = 0;
+            aimHoldTicks = 0;
             breakCooldown = Math.min(breakCooldownTicks, 2);
             sendActionBar(client, "[v" + MOD_VERSION + "] Pominięto blok po 5s — kopię następny!");
             return;
@@ -1302,7 +1350,7 @@ public class DiamentModClient implements ClientModInitializer {
         Vec3d aimPoint = Vec3d.ofCenter(lockedTarget);
         double dist = player.getEyePos().distanceTo(aimPoint);
 
-        smoothLookAt(player, aimPoint, 36.0f, 28.0f);
+        smoothLookAt(player, aimPoint, 48.0f, 38.0f);
 
         if (dist > MINE_REACH) {
             if (packetProgress.containsKey(lockedTarget)) {
@@ -1311,6 +1359,7 @@ public class DiamentModClient implements ClientModInitializer {
                 packetProgress.remove(lockedTarget);
                 packetStartTicks.remove(lockedTarget);
             }
+            aimHoldTicks = 0;
             walkStraightTo(client, player, aimPoint, lockedTarget.getY() > player.getBlockY());
             if (player.age % 6 == 0) {
                 sendActionBar(client, "[v" + MOD_VERSION + "] Podchodzę (" + label + ") | Wykopano: " + minedBlocksCount);
@@ -1320,8 +1369,15 @@ public class DiamentModClient implements ClientModInitializer {
 
         resetMovementKeys(client);
 
-        if (!packetProgress.containsKey(lockedTarget) && !isAimedAt(player, aimPoint, 26.0f)) {
-            return;
+        if (!packetProgress.containsKey(lockedTarget)) {
+            if (!isAimedAt(player, aimPoint, 20.0f)) {
+                aimHoldTicks = 0;
+                return;
+            }
+            if (aimHoldTicks < 1) {
+                aimHoldTicks++;
+                return;
+            }
         }
 
         Direction face = getBestHitFace(world, player, lockedTarget);
@@ -1330,6 +1386,7 @@ public class DiamentModClient implements ClientModInitializer {
                     PlayerActionC2SPacket.Action.START_DESTROY_BLOCK, lockedTarget, face));
             packetProgress.put(lockedTarget, 0.0f);
             packetStartTicks.put(lockedTarget, currentTick);
+            aimHoldTicks = 0;
             player.swingHand(Hand.MAIN_HAND);
             return;
         }
@@ -1342,15 +1399,16 @@ public class DiamentModClient implements ClientModInitializer {
         float nextProg = packetProgress.getOrDefault(lockedTarget, 0.0f) + delta;
 
         if (nextProg >= 1.0f) {
-            smoothLookAt(player, aimPoint, 180.0f, 180.0f);
             client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
                     PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK, lockedTarget, face));
             pendingVerifyBreaks.put(lockedTarget, currentTick);
+            pendingVerifyBlocks.put(lockedTarget, targetState.getBlock());
             packetProgress.remove(lockedTarget);
             packetStartTicks.remove(lockedTarget);
             breakCooldown = breakCooldownTicks;
             lockedTarget = null;
             targetAttemptTicks = 0;
+            aimHoldTicks = 0;
         } else {
             packetProgress.put(lockedTarget, nextProg);
         }
@@ -1444,8 +1502,9 @@ public class DiamentModClient implements ClientModInitializer {
         int r = (int) Math.ceil(maxRange);
         double maxRangeSq = maxRange * maxRange;
         int count = 0;
+        int ry = Math.min(r, 12);
         for (int dx = -r; dx <= r; dx++) {
-            for (int dy = -Math.min(r, 8); dy <= Math.min(r, 8); dy++) {
+            for (int dy = -ry; dy <= ry; dy++) {
                 for (int dz = -r; dz <= r; dz++) {
                     BlockPos pos = new BlockPos(px + dx, py + dy, pz + dz);
                     if (!isPosInsideArea(pos)) continue;
@@ -1467,6 +1526,7 @@ public class DiamentModClient implements ClientModInitializer {
         int py = player.getBlockY();
         int pz = player.getBlockZ();
         int r = (int) Math.ceil(maxRange);
+        int ry = Math.min(r, 12);
         double maxRangeSq = maxRange * maxRange;
         BlockPos bestExposed = null;
         double bestExposedDistSq = Double.MAX_VALUE;
@@ -1474,7 +1534,7 @@ public class DiamentModClient implements ClientModInitializer {
         double bestAnyDistSq = Double.MAX_VALUE;
 
         for (int dx = -r; dx <= r; dx++) {
-            for (int dy = -Math.min(r, 8); dy <= Math.min(r, 8); dy++) {
+            for (int dy = -ry; dy <= ry; dy++) {
                 for (int dz = -r; dz <= r; dz++) {
                     BlockPos pos = new BlockPos(px + dx, py + dy, pz + dz);
                     if (isBlockSkipped(pos) || pendingVerifyBreaks.containsKey(pos)) continue;
@@ -1542,7 +1602,17 @@ public class DiamentModClient implements ClientModInitializer {
                 || path.equals("gilded_blackstone")
                 || path.equals("raw_iron_block")
                 || path.equals("raw_copper_block")
-                || path.equals("raw_gold_block");
+                || path.equals("raw_gold_block")
+                || path.equals("diamond_block")
+                || path.equals("gold_block")
+                || path.equals("iron_block")
+                || path.equals("emerald_block")
+                || path.equals("coal_block")
+                || path.equals("redstone_block")
+                || path.equals("lapis_block")
+                || path.equals("copper_block")
+                || path.equals("netherite_block")
+                || path.equals("amethyst_block");
     }
 
     private static boolean isTouchingLava(ClientWorld world, BlockPos pos) {
@@ -1718,7 +1788,7 @@ public class DiamentModClient implements ClientModInitializer {
     }
 
     private boolean isTargetDropItem(ItemStack stack) {
-        return stack.isOf(Items.DIAMOND) || stack.isOf(Items.DIAMOND_BLOCK) || stack.isOf(Items.DIAMOND_ORE) || stack.isOf(Items.DEEPSLATE_DIAMOND_ORE);
+        return stack.isOf(Items.DIAMOND) || stack.isOf(Items.DIAMOND_BLOCK) || stack.isOf(Items.DIAMOND_ORE) || stack.isOf(Items.DEEPSLATE_DIAMOND_ORE) || stack.isOf(Items.EMERALD) || stack.isOf(Items.EMERALD_BLOCK) || stack.isOf(Items.EMERALD_ORE) || stack.isOf(Items.DEEPSLATE_EMERALD_ORE) || stack.isOf(Items.RAW_GOLD) || stack.isOf(Items.GOLD_INGOT) || stack.isOf(Items.GOLD_NUGGET) || stack.isOf(Items.GOLD_BLOCK) || stack.isOf(Items.RAW_GOLD_BLOCK) || stack.isOf(Items.GOLD_ORE) || stack.isOf(Items.DEEPSLATE_GOLD_ORE) || stack.isOf(Items.NETHER_GOLD_ORE) || stack.isOf(Items.RAW_IRON) || stack.isOf(Items.IRON_INGOT) || stack.isOf(Items.IRON_BLOCK) || stack.isOf(Items.RAW_IRON_BLOCK) || stack.isOf(Items.IRON_ORE) || stack.isOf(Items.DEEPSLATE_IRON_ORE) || stack.isOf(Items.RAW_COPPER) || stack.isOf(Items.COPPER_INGOT) || stack.isOf(Items.COPPER_BLOCK) || stack.isOf(Items.RAW_COPPER_BLOCK) || stack.isOf(Items.COPPER_ORE) || stack.isOf(Items.DEEPSLATE_COPPER_ORE) || stack.isOf(Items.COAL) || stack.isOf(Items.COAL_BLOCK) || stack.isOf(Items.COAL_ORE) || stack.isOf(Items.DEEPSLATE_COAL_ORE) || stack.isOf(Items.REDSTONE) || stack.isOf(Items.REDSTONE_BLOCK) || stack.isOf(Items.REDSTONE_ORE) || stack.isOf(Items.DEEPSLATE_REDSTONE_ORE) || stack.isOf(Items.LAPIS_LAZULI) || stack.isOf(Items.LAPIS_BLOCK) || stack.isOf(Items.LAPIS_ORE) || stack.isOf(Items.DEEPSLATE_LAPIS_ORE) || stack.isOf(Items.NETHERITE_BLOCK) || stack.isOf(Items.ANCIENT_DEBRIS) || stack.isOf(Items.NETHERITE_SCRAP) || stack.isOf(Items.NETHERITE_INGOT) || stack.isOf(Items.QUARTZ) || stack.isOf(Items.QUARTZ_BLOCK) || stack.isOf(Items.NETHER_QUARTZ_ORE);
     }
 
     private boolean hasInventorySpace(ClientPlayerEntity player) {
@@ -2004,7 +2074,7 @@ public class DiamentModClient implements ClientModInitializer {
                     () -> { turboParallel = Math.min(6, turboParallel + 1); saveConfig(); rebuildUi(); });
             addMiniStepper(rightX, y4, 164, "Zasięg: " + scanRadius + "m",
                     () -> { scanRadius = Math.max(4, scanRadius - 1); saveConfig(); rebuildUi(); },
-                    () -> { scanRadius = Math.min(24, scanRadius + 1); saveConfig(); rebuildUi(); });
+                    () -> { scanRadius = Math.min(32, scanRadius + 1); saveConfig(); rebuildUi(); });
 
             // Wiersz 5: AutoLog ON/OFF oraz Dystans AutoLog
             int y5 = y4 + 23;
@@ -2046,7 +2116,7 @@ public class DiamentModClient implements ClientModInitializer {
                         areaEnabled = !areaEnabled;
                         saveConfig();
                         rebuildUi();
-                    }).dimensions(x, y0, 210, 20).build());
+                    }).dimensions(x, y0, 210, 18).build());
 
             this.addDrawableChild(ButtonWidget.builder(Text.literal("Wyczyść"), b -> {
                 areaPos1 = null;
@@ -2054,21 +2124,21 @@ public class DiamentModClient implements ClientModInitializer {
                 areaEnabled = false;
                 saveConfig();
                 rebuildUi();
-            }).dimensions(x + 216, y0, 120, 20).build());
+            }).dimensions(x + 216, y0, 120, 18).build());
 
             this.addDrawableChild(ButtonWidget.builder(Text.literal("Ustaw Pos1 tutaj"), b -> {
                 if (this.client != null && this.client.player != null) {
                     setAreaCorner(this.client.player, true);
                 }
                 rebuildUi();
-            }).dimensions(x, y0 + 28, 164, 20).build());
+            }).dimensions(x, y0 + 21, 164, 18).build());
 
             this.addDrawableChild(ButtonWidget.builder(Text.literal("Ustaw Pos2 tutaj"), b -> {
                 if (this.client != null && this.client.player != null) {
                     setAreaCorner(this.client.player, false);
                 }
                 rebuildUi();
-            }).dimensions(x + 172, y0 + 28, 164, 20).build());
+            }).dimensions(x + 172, y0 + 21, 164, 18).build());
 
             // Szybkie obszary wokół gracza
             this.addDrawableChild(ButtonWidget.builder(Text.literal("Obszar 21×21 tutaj"), b -> {
@@ -2080,7 +2150,7 @@ public class DiamentModClient implements ClientModInitializer {
                     saveConfig();
                 }
                 rebuildUi();
-            }).dimensions(x, y0 + 56, 164, 20).build());
+            }).dimensions(x, y0 + 42, 164, 18).build());
 
             this.addDrawableChild(ButtonWidget.builder(Text.literal("Obszar 51×51 tutaj"), b -> {
                 if (this.client != null && this.client.player != null) {
@@ -2091,7 +2161,15 @@ public class DiamentModClient implements ClientModInitializer {
                     saveConfig();
                 }
                 rebuildUi();
-            }).dimensions(x + 172, y0 + 56, 164, 20).build());
+            }).dimensions(x + 172, y0 + 42, 164, 18).build());
+
+            this.addDrawableChild(ButtonWidget.builder(
+                    Text.literal("Ignoruj wysokość Y (Box PvP): " + (areaIgnoreY ? "§aTAK (całe Y)" : "§cNIE")),
+                    b -> {
+                        areaIgnoreY = !areaIgnoreY;
+                        saveConfig();
+                        rebuildUi();
+                    }).dimensions(x, y0 + 63, 336, 18).build());
         }
 
         private void addMiniStepper(int x, int y, int totalW, String label, Runnable onMinus, Runnable onPlus) {
@@ -2360,7 +2438,7 @@ public class DiamentModClient implements ClientModInitializer {
                         Text.literal("§fRozmiar: §a" + getAreaSummary() + (hasValidArea() ? " §7(bot nie wyjdzie poza strefę)" : "")),
                         px + 12, y0 + 118, 0xFFCBD5CE);
                 context.drawTextWithShadow(this.textRenderer,
-                        Text.literal("§8Komendy: /dpos1, /dpos2, /diament area on|off|clear"),
+                        Text.literal("§8Komendy: /dpos1, /dpos2, /diament area on|off|ignorey|clear"),
                         px + 12, y0 + 136, 0xFF9AA89F);
             } else if (activeTab == 2) {
                 context.drawTextWithShadow(this.textRenderer,
