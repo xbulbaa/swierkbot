@@ -1,16 +1,15 @@
-DiamentBot v1.3.0 (AFK kopanie surowcow - Box PvP) - Minecraft Java 1.21.8 (Fabric)
-Klawisz Start/Stop: F7 | Tryb: hold | Promien: 12 kratek
-Surowce: diamond, emerald, gold, iron, copper, coal, redstone, netherite, lapis, quartz (blok + ruda + deepslate + surowy blok)
+DiamentBot v1.4.0 (Tunel 3x3) - Minecraft Java 1.21.8 (Fabric)
+Klawisz Start/Stop: F7 | Tryb: hold
 Auto-wylogowanie: TAK (gdy gracz <= 15 kratek)
-Dodatkowe zabezpieczenia: blokada kopania w dół na bedrocku, zmiana celu po 15s, po wykopaniu bloku podchodzi po drop i kopie dalej, /spawn + stop przy pełnym EQ.
+Zabezpieczenia: stop przed lawą, pomijanie bedrocka, zbieranie dropów w tunelu, zmiana bloku po 15s, /spawn + stop przy pełnym EQ.
 
 Komendy w grze:
   /dlogout      - wlacz/wylacz auto-wylogowanie przy graczu
-  /diament info - pokaz wersje, surowce i ile wykopano
+  /diament info - pokaz wersje, kierunek tunelu i ile wykopano
 
 1. Rozpakuj ten ZIP i wrzuc pliki z zachowaniem folderow do swojego repozytorium na GitHub -> Commit changes.
-2. Wejdz w zakladke "Actions" -> poczekaj 1-2 min na zielony znaczek przy "Build DiamentBot" -> pobierz "diamentbot-1.21.8-v1.3.0-jar" z sekcji "Artifacts".
-3. Rozpakuj pobrany plik i wrzuc SAM plik diamentbot-1.21.8-1.3.0.jar prosto do folderu mods/ (bez podfolderu Artifacts/, bez -sources.jar i usun stare pliki diamentbot-*.jar).
+2. Wejdz w zakladke "Actions" -> poczekaj 1-2 min na zielony znaczek przy "Build DiamentBot" -> pobierz "diamentbot-1.21.8-v1.4.0-jar" z sekcji "Artifacts".
+3. Rozpakuj pobrany plik i wrzuc SAM plik diamentbot-1.21.8-1.4.0.jar prosto do folderu mods/ (bez podfolderu Artifacts/, bez -sources.jar i usun stare pliki diamentbot-*.jar).
 4. Odpal Minecraft Java (Fabric 1.21.8 + Fabric API).
-5. Na czacie w grze powinno pojawic sie: [DiamentBot v1.3.0] Zaladowany!
-6. W grze wez zelazny, diamentowy lub netherite kilof i nacisnij F7!
+5. Na czacie w grze pojawi sie: [DiamentBot v1.4.0 — TUNEL 3x3 AKTYWNY!]
+6. Stan twarza do sciany, wez kilof i nacisnij F7!
