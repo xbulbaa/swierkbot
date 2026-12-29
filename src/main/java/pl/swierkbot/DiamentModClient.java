@@ -35,7 +35,7 @@ import java.util.*;
 /**
  * DiamentBot v1.4.0 — Automatyczne kopanie tunelu 3x3 dla Minecraft Java 1.21.8
  *
- * Klawisz Start / Stop: H
+ * Klawisz Start / Stop: F7
  * Tryb kopania: hold (domyślnie "hold" = trzyma LPM)
  * Auto-wylogowanie (gdy gracz w promieniu <= 15 m): WŁ.
  *
@@ -45,11 +45,11 @@ import java.util.*;
  */
 public class DiamentModClient implements ClientModInitializer {
 
-    private static final String MOD_VERSION = "1.4.0";
+    private static final String MOD_VERSION = "1.6.0";
     private static final boolean DIAMOND_MINER_ENABLED = true;
     private static final boolean DIAMOND_AVOID_LAVA = true;
     private static final String DIAMOND_SPEED_MODE = "hold";
-    private static final int DIAMOND_PARALLEL_LIMIT = 8;
+    private static final int DIAMOND_PARALLEL_LIMIT = 2;
     private static final boolean COLLECT_DROPS = true;
     private static final boolean STOP_ON_FULL_INVENTORY = true;
     private static final int MIN_PICKAXE_DURABILITY = 10;
@@ -58,7 +58,7 @@ public class DiamentModClient implements ClientModInitializer {
     private static final int TARGET_TIMEOUT_TICKS = 300; // 15 sekund na jeden blok
     private static final int DROP_TIMEOUT_TICKS = 60; // 3 sekundy na podejście do dropu w tunelu
     private static final int DROP_SKIP_COOLDOWN_TICKS = 200;
-    private static final String SELECTED_RESOURCES = "Diament";
+    private static final String SELECTED_RESOURCES = "Diament, Szmaragd, Złoto, Żelazo, Miedź, Węgiel, Redstone, Lazuryt, Netheryt, Kwarc";
 
     // Kolejność kopania w przekroju 3x3: najpierw środek (pierś, nogi, głowa), potem lewo, potem prawo
     private static final int[] SLICE_DY_ORDER = {1, 0, 2};
@@ -68,6 +68,7 @@ public class DiamentModClient implements ClientModInitializer {
     private static boolean diamondRunning = false;
     private static boolean autoLogoutEnabled = true;
     private static boolean welcomed = false;
+    private static boolean announcedFirstBreak = false;
 
     private static BlockPos tunnelOrigin = null;
     private static Direction tunnelDir = Direction.NORTH;
@@ -89,14 +90,14 @@ public class DiamentModClient implements ClientModInitializer {
         diamondToggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.diamentbot.toggle",
                 InputUtil.Type.KEYSYM,
-                GLFW.GLFW_KEY_H,
+                GLFW.GLFW_KEY_F7,
                 "category.diamentbot"
         ));
 
         registerCommands();
         // START_CLIENT_TICK uruchamia się PRZED KeyboardInput.tick() — dzięki temu W i LPM działają natychmiast
         ClientTickEvents.START_CLIENT_TICK.register(this::onClientTick);
-        System.out.println("[DiamentBot v" + MOD_VERSION + "] TUNEL 3x3 zaladowany! Klawisz: H");
+        System.out.println("[DiamentBot v" + MOD_VERSION + "] TUNEL 3x3 zaladowany! Klawisz: F7");
     }
 
     private void registerCommands() {
@@ -174,7 +175,7 @@ public class DiamentModClient implements ClientModInitializer {
             welcomed = true;
             client.player.sendMessage(Text.literal("§a§l========================================"), false);
             client.player.sendMessage(Text.literal("§a§l[DiamentBot v" + MOD_VERSION + " — TUNEL 3x3 AKTYWNY!]"), false);
-            client.player.sendMessage(Text.literal("§fStań twarzą do ściany i wciśnij §bH §flub wpisz §b/dstart §f(stop: §b/dstop§f, auto-log: §b/dlogout§f)"), false);
+            client.player.sendMessage(Text.literal("§fStań twarzą do ściany i wciśnij §bF7 §flub wpisz §b/dstart §f(stop: §b/dstop§f, auto-log: §b/dlogout§f)"), false);
             client.player.sendMessage(Text.literal("§a§l========================================"), false);
         }
 
@@ -199,6 +200,7 @@ public class DiamentModClient implements ClientModInitializer {
         tunnelRight = tunnelDir.rotateYClockwise();
         tunnelStep = 1;
         minedBlocksCount = 0;
+        announcedFirstBreak = false;
         lockedTarget = null;
         targetAttemptTicks = 0;
         timedDropUuid = null;
@@ -209,8 +211,10 @@ public class DiamentModClient implements ClientModInitializer {
         packetStartTicks.clear();
         diamondRunning = true;
 
+        int firstSliceCount = client.world != null ? getSliceBlocksToBreak(client.world, tunnelStep).size() : 0;
         player.sendMessage(Text.literal("§a[DiamentBot v" + MOD_VERSION + "] §fSTART tunelu 3x3! Kierunek: §b"
                 + tunnelDir.name() + " §f| Poziom Y: §b" + tunnelOrigin.getY()
+                + " §f| Bloków w ścianie: §b" + firstSliceCount
                 + " §f| Tryb: §b" + DIAMOND_SPEED_MODE), false);
         sendActionBar(client, "[v" + MOD_VERSION + "] START tunelu 3x3 (" + tunnelDir.name() + ")");
     }
@@ -232,6 +236,9 @@ public class DiamentModClient implements ClientModInitializer {
         timedDropUuid = null;
         dropAttemptTicks = 0;
         diamondRunning = false;
+        if (client.interactionManager != null) {
+            client.interactionManager.cancelBlockBreaking();
+        }
         releaseAttackKey(client);
         resetMovementKeys(client);
         if (client.player != null) {
@@ -328,13 +335,21 @@ public class DiamentModClient implements ClientModInitializer {
     }
 
     private void tickSliceHold(MinecraftClient client, ClientPlayerEntity player, ClientWorld world, List<BlockPos> sliceBlocks) {
+        if (client.getNetworkHandler() == null) return;
+
+        // Jeśli obecny blok zniknął lub wypadł ze ściany — wyczyść i policz wykopany blok
         if (lockedTarget != null && (!isTunnelBreakable(world, lockedTarget) || !sliceBlocks.contains(lockedTarget))) {
             if (!isTunnelBreakable(world, lockedTarget)) {
                 minedBlocksCount++;
+                if (!announcedFirstBreak) {
+                    announcedFirstBreak = true;
+                    player.sendMessage(Text.literal("§a[DiamentBot v" + MOD_VERSION + "] §fPierwszy blok wykopany! Kopię dalej tunel 3x3..."), false);
+                }
             }
+            packetProgress.remove(lockedTarget);
+            packetStartTicks.remove(lockedTarget);
             lockedTarget = null;
             targetAttemptTicks = 0;
-            releaseAttackKey(client);
         }
 
         if (lockedTarget == null) {
@@ -344,10 +359,14 @@ public class DiamentModClient implements ClientModInitializer {
 
         targetAttemptTicks++;
         if (targetAttemptTicks >= TARGET_TIMEOUT_TICKS) {
+            Direction face = getBestHitFace(player, lockedTarget);
+            client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
+                    PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK, lockedTarget, face));
             skippedTargets.add(lockedTarget);
+            packetProgress.remove(lockedTarget);
+            packetStartTicks.remove(lockedTarget);
             lockedTarget = null;
             targetAttemptTicks = 0;
-            releaseAttackKey(client);
             sendActionBar(client, "[v" + MOD_VERSION + "] Pominięto blok po 15s!");
             return;
         }
@@ -355,11 +374,17 @@ public class DiamentModClient implements ClientModInitializer {
         Vec3d aimPoint = Vec3d.ofCenter(lockedTarget);
         double dist = player.getEyePos().distanceTo(aimPoint);
 
-        smoothLookAt(player, aimPoint, 55.0f, 45.0f);
+        smoothLookAt(player, aimPoint, 65.0f, 55.0f);
 
         // Jeśli blok z przodu jest za daleko — podejdź bliżej klawiszem W
         if (dist > MINE_REACH) {
-            releaseAttackKey(client);
+            if (packetProgress.containsKey(lockedTarget)) {
+                Direction face = getBestHitFace(player, lockedTarget);
+                client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
+                        PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK, lockedTarget, face));
+                packetProgress.remove(lockedTarget);
+                packetStartTicks.remove(lockedTarget);
+            }
             walkStraightTo(client, player, getSliceFloorCenter(tunnelStep));
             if (player.age % 6 == 0) {
                 sendActionBar(client, "[v" + MOD_VERSION + "] Podchodzę do ściany 3x3 | W=ON | Krok: " + tunnelStep);
@@ -368,14 +393,42 @@ public class DiamentModClient implements ClientModInitializer {
         }
 
         resetMovementKeys(client);
-        if (isAimedAt(player, aimPoint, 20.0f)) {
-            client.options.attackKey.setPressed(true);
+
+        // Kopanie vanilla 1 blok naraz (START -> postęp calcBlockBreakingDelta -> STOP).
+        // Dzięki temu handleBlockBreaking(false) w MinecraftClient NIE resetuje postępu kopania!
+        Direction face = getBestHitFace(player, lockedTarget);
+        if (!packetProgress.containsKey(lockedTarget)) {
+            client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
+                    PlayerActionC2SPacket.Action.START_DESTROY_BLOCK, lockedTarget, face));
+            packetProgress.put(lockedTarget, 0.0f);
+            packetStartTicks.put(lockedTarget, player.age);
+        }
+
+        player.swingHand(Hand.MAIN_HAND);
+
+        BlockState state = world.getBlockState(lockedTarget);
+        float delta = Math.max(0.0f, state.calcBlockBreakingDelta(player, world, lockedTarget));
+        float nextProg = packetProgress.getOrDefault(lockedTarget, 0.0f) + delta;
+
+        if (nextProg >= 1.0f) {
+            client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
+                    PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK, lockedTarget, face));
+            packetProgress.remove(lockedTarget);
+            packetStartTicks.remove(lockedTarget);
+            minedBlocksCount++;
+            if (!announcedFirstBreak) {
+                announcedFirstBreak = true;
+                player.sendMessage(Text.literal("§a[DiamentBot v" + MOD_VERSION + "] §fPierwszy blok wykopany! Kopię dalej tunel 3x3..."), false);
+            }
+            lockedTarget = null;
+            targetAttemptTicks = 0;
         } else {
-            releaseAttackKey(client);
+            packetProgress.put(lockedTarget, nextProg);
         }
 
         if (player.age % 6 == 0) {
-            sendActionBar(client, "[v" + MOD_VERSION + "] Kopię tunel 3x3 (zostało w ścianie: "
+            int pct = Math.min(100, Math.round(nextProg * 100.0f));
+            sendActionBar(client, "[v" + MOD_VERSION + "] Kopię 3x3 (" + pct + "%, ściana: "
                     + sliceBlocks.size() + ") | Krok: " + tunnelStep + " | Wykopano: " + minedBlocksCount);
         }
     }
@@ -495,11 +548,9 @@ public class DiamentModClient implements ClientModInitializer {
         int rx = tunnelRight.getOffsetX();
         int rz = tunnelRight.getOffsetZ();
 
-        // Sprawdź sam przekrój 3x3, podłogę oraz sufit/boki tuż obok niego
-        for (int dy = -1; dy <= 3; dy++) {
-            for (int side = -2; side <= 2; side++) {
-                boolean isOuterCorner = (dy == -1 || dy == 3) && (side == -2 || side == 2);
-                if (isOuterCorner) continue;
+        // Sprawdź wyłącznie sam przekrój 3x3 oraz podłogę pod środkiem następnego kroku
+        for (int dy = 0; dy <= 2; dy++) {
+            for (int side = -1; side <= 1; side++) {
                 BlockPos p = new BlockPos(
                         tunnelOrigin.getX() + fx * step + rx * side,
                         tunnelOrigin.getY() + dy,
@@ -510,7 +561,12 @@ public class DiamentModClient implements ClientModInitializer {
                 }
             }
         }
-        return false;
+        BlockPos floorAhead = new BlockPos(
+                tunnelOrigin.getX() + fx * step,
+                tunnelOrigin.getY() - 1,
+                tunnelOrigin.getZ() + fz * step
+        );
+        return world.getBlockState(floorAhead).isOf(Blocks.LAVA);
     }
 
     private boolean isTunnelBreakable(ClientWorld world, BlockPos pos) {
@@ -624,7 +680,7 @@ public class DiamentModClient implements ClientModInitializer {
     }
 
     private boolean isTargetDropItem(ItemStack stack) {
-        return stack.isOf(Items.DIAMOND) || stack.isOf(Items.DIAMOND_BLOCK) || stack.isOf(Items.DIAMOND_ORE) || stack.isOf(Items.DEEPSLATE_DIAMOND_ORE);
+        return stack.isOf(Items.DIAMOND) || stack.isOf(Items.DIAMOND_BLOCK) || stack.isOf(Items.DIAMOND_ORE) || stack.isOf(Items.DEEPSLATE_DIAMOND_ORE) || stack.isOf(Items.EMERALD) || stack.isOf(Items.EMERALD_BLOCK) || stack.isOf(Items.EMERALD_ORE) || stack.isOf(Items.DEEPSLATE_EMERALD_ORE) || stack.isOf(Items.RAW_GOLD) || stack.isOf(Items.GOLD_INGOT) || stack.isOf(Items.GOLD_NUGGET) || stack.isOf(Items.GOLD_BLOCK) || stack.isOf(Items.RAW_GOLD_BLOCK) || stack.isOf(Items.GOLD_ORE) || stack.isOf(Items.DEEPSLATE_GOLD_ORE) || stack.isOf(Items.NETHER_GOLD_ORE) || stack.isOf(Items.RAW_IRON) || stack.isOf(Items.IRON_INGOT) || stack.isOf(Items.IRON_BLOCK) || stack.isOf(Items.RAW_IRON_BLOCK) || stack.isOf(Items.IRON_ORE) || stack.isOf(Items.DEEPSLATE_IRON_ORE) || stack.isOf(Items.RAW_COPPER) || stack.isOf(Items.COPPER_INGOT) || stack.isOf(Items.COPPER_BLOCK) || stack.isOf(Items.RAW_COPPER_BLOCK) || stack.isOf(Items.COPPER_ORE) || stack.isOf(Items.DEEPSLATE_COPPER_ORE) || stack.isOf(Items.COAL) || stack.isOf(Items.COAL_BLOCK) || stack.isOf(Items.COAL_ORE) || stack.isOf(Items.DEEPSLATE_COAL_ORE) || stack.isOf(Items.REDSTONE) || stack.isOf(Items.REDSTONE_BLOCK) || stack.isOf(Items.REDSTONE_ORE) || stack.isOf(Items.DEEPSLATE_REDSTONE_ORE) || stack.isOf(Items.LAPIS_LAZULI) || stack.isOf(Items.LAPIS_BLOCK) || stack.isOf(Items.LAPIS_ORE) || stack.isOf(Items.DEEPSLATE_LAPIS_ORE) || stack.isOf(Items.NETHERITE_BLOCK) || stack.isOf(Items.ANCIENT_DEBRIS) || stack.isOf(Items.NETHERITE_SCRAP) || stack.isOf(Items.NETHERITE_INGOT) || stack.isOf(Items.QUARTZ) || stack.isOf(Items.QUARTZ_BLOCK) || stack.isOf(Items.NETHER_QUARTZ_ORE);
     }
 
     private boolean hasInventorySpace(ClientPlayerEntity player) {
