@@ -44,7 +44,7 @@ import java.nio.file.Path;
 import java.util.*;
 
 /**
- * DiamentBot v1.9.1 — Kopanie rud, swobodny tryb TURBO (bez schematu, prawdziwy licznik),
+ * DiamentBot v1.9.2 — Kopanie rud, swobodny tryb TURBO (kopie wszystko bez tunelu, prawdziwy licznik),
  * TUNEL WxH, zaznaczanie obszaru i GUI w Minecraft (1.21.8)
  *
  * Domyślne klawisze (do zmiany w GUI lub w Opcje -> Sterowanie):
@@ -64,7 +64,7 @@ import java.util.*;
  */
 public class DiamentModClient implements ClientModInitializer {
 
-    private static final String MOD_VERSION = "1.9.1";
+    private static final String MOD_VERSION = "1.9.2";
     private static final boolean DIAMOND_MINER_ENABLED = true;
     private static final boolean STOP_ON_FULL_INVENTORY = true;
     private static final int MIN_PICKAXE_DURABILITY = 10;
@@ -77,10 +77,11 @@ public class DiamentModClient implements ClientModInitializer {
     private static final Path CONFIG_PATH = FabricLoader.getInstance().getConfigDir().resolve("diamentbot.properties");
 
     // --- Konfiguracja zapisywana w config/diamentbot.properties ---
+    private static final int CONFIG_VERSION = 2;
     private static String botMode = "RUDY"; // "RUDY", "TUNEL", "TURBO"
     private static float mineSpeedFactor = 0.75f; // 0.30 - 2.00
     private static int breakCooldownTicks = 6; // 0 - 20 ticków przerwy między blokami (RUDY / TUNEL)
-    private static int turboParallel = 6; // 1 - 6 bloków naraz w trybie TURBO
+    private static int turboParallel = 1; // domyślnie 1 = pewne rozbicie każdego bloku na każdym serwerze (1 - 6 w GUI)
     private static int tunnelWidth = 3; // 1 - 5
     private static int tunnelHeight = 3; // 2 - 5
     private static int scanRadius = 12; // 4 - 24 (zasięg szukania rud / bloków)
@@ -161,6 +162,7 @@ public class DiamentModClient implements ClientModInitializer {
         Properties props = new Properties();
         try (InputStream in = Files.newInputStream(CONFIG_PATH)) {
             props.load(in);
+            int savedCfgVer = parseInt(props.getProperty("configVersion"), 1);
             String m = props.getProperty("botMode", botMode).toUpperCase(Locale.ROOT);
             if ("TURBO".equals(m) || "TUNEL".equals(m) || "RUDY".equals(m)) {
                 botMode = m;
@@ -169,7 +171,9 @@ public class DiamentModClient implements ClientModInitializer {
             }
             mineSpeedFactor = clampFloat(parseFloat(props.getProperty("mineSpeedFactor"), mineSpeedFactor), 0.30f, 2.00f);
             breakCooldownTicks = MathHelper.clamp(parseInt(props.getProperty("breakCooldownTicks"), breakCooldownTicks), 0, 20);
-            turboParallel = MathHelper.clamp(parseInt(props.getProperty("turboParallel"), turboParallel), 1, 6);
+            turboParallel = savedCfgVer < 2
+                    ? 1
+                    : MathHelper.clamp(parseInt(props.getProperty("turboParallel"), turboParallel), 1, 6);
             tunnelWidth = MathHelper.clamp(parseInt(props.getProperty("tunnelWidth"), tunnelWidth), 1, 5);
             tunnelHeight = MathHelper.clamp(parseInt(props.getProperty("tunnelHeight"), tunnelHeight), 2, 5);
             scanRadius = MathHelper.clamp(parseInt(props.getProperty("scanRadius"), scanRadius), 4, 24);
@@ -210,6 +214,12 @@ public class DiamentModClient implements ClientModInitializer {
                     }
                 }
             }
+            if (savedCfgVer < 2) {
+                // Migracja ze starszej wersji: wyłącz stary filtr ONLY który blokował rudy i ustaw pewne turboParallel=1
+                blockFilterMode = "ALL";
+                collectDrops = false;
+                saveConfig();
+            }
         } catch (IOException e) {
             System.out.println("[DiamentBot] Blad odczytu config: " + e.getMessage());
         }
@@ -217,6 +227,7 @@ public class DiamentModClient implements ClientModInitializer {
 
     private static void saveConfig() {
         Properties props = new Properties();
+        props.setProperty("configVersion", String.valueOf(CONFIG_VERSION));
         props.setProperty("botMode", botMode);
         props.setProperty("mineSpeedFactor", String.format(Locale.US, "%.2f", mineSpeedFactor));
         props.setProperty("breakCooldownTicks", String.valueOf(breakCooldownTicks));
@@ -734,9 +745,19 @@ public class DiamentModClient implements ClientModInitializer {
         diamondRunning = true;
 
         String areaTxt = hasValidArea() ? " §f| Obszar: §a" + getAreaSummary() : "";
+        String extra = "";
+        if (client.world != null) {
+            if ("RUDY".equals(botMode)) {
+                int oreCount = countOresInRange(client.world, player, scanRadius);
+                extra = " §f| Widocznych rud (" + scanRadius + "m): §a" + oreCount;
+            } else if ("TURBO".equals(botMode)) {
+                extra = " §f| Kopie WSZYSTKO wokół (bez tunelu), naraz: §b" + turboParallel;
+            }
+        }
         player.sendMessage(Text.literal("§a[DiamentBot v" + MOD_VERSION + "] §fSTART: §e" + getModeDisplay()
                 + " §f| Tempo: §b" + String.format(Locale.US, "%.2f", mineSpeedFactor) + "x"
-                + areaTxt), false);
+                + " §f| Filtr: §b" + blockFilterMode
+                + extra + areaTxt), false);
         sendActionBar(client, "[v" + MOD_VERSION + "] START " + getModeDisplay());
     }
 
@@ -901,7 +922,8 @@ public class DiamentModClient implements ClientModInitializer {
             resetMovementKeys(client);
             return;
         }
-        boolean needJump = nearbyOre.getY() > player.getBlockY();
+        boolean needJump = nearbyOre.getY() > player.getBlockY()
+                && Math.hypot(goal.x - player.getX(), goal.z - player.getZ()) > 0.85;
         walkStraightTo(client, player, goal, needJump);
         if (player.age % 6 == 0) {
             double d = player.getEyePos().distanceTo(goal);
@@ -971,12 +993,81 @@ public class DiamentModClient implements ClientModInitializer {
     }
 
     // =========================================================================
-    //  TRYB 3: TURBO — kopie co popadnie bez żadnego schematu i bez ściemy!
+    //  TRYB 3: TURBO — kopie WSZYSTKO co popadnie bez żadnego tunelu i bez ściemy!
     // =========================================================================
     private void tickTurboChaos(MinecraftClient client, ClientPlayerEntity player, ClientWorld world) {
         if (client.getNetworkHandler() == null) return;
 
-        // Najpierw usuń z aktywnych bloki, które zniknęły / wyszły poza zasięg / wiszą ponad 5 sek!
+        // Gdy turboParallel == 1 używamy pewnego, szybkiego kopania 1 bloku naraz z 0 przerwy!
+        // Dzięki temu serwer nie anuluje rozbijania, a bot kopie losowe bloki wokół (BEZ tunelu!).
+        if (turboParallel <= 1) {
+            if (lockedTarget != null && (!isTunnelBreakable(world, lockedTarget) || !isPosInsideArea(lockedTarget)
+                    || isBlockSkipped(lockedTarget) || pendingVerifyBreaks.containsKey(lockedTarget)
+                    || player.getEyePos().distanceTo(Vec3d.ofCenter(lockedTarget)) > MINE_REACH + 0.2)) {
+                if (packetProgress.containsKey(lockedTarget)) {
+                    client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
+                            PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK, lockedTarget, getBestHitFace(world, player, lockedTarget)));
+                    packetProgress.remove(lockedTarget);
+                    packetStartTicks.remove(lockedTarget);
+                }
+                lockedTarget = null;
+                targetAttemptTicks = 0;
+            }
+
+            if (lockedTarget == null) {
+                List<BlockPos> candidates = collectRandomBlocksInReach(world, player);
+                if (!candidates.isEmpty()) {
+                    Collections.shuffle(candidates, RANDOM);
+                    for (BlockPos c : candidates) {
+                        if (avoidLava && isTouchingLava(world, c)) {
+                            skipBlockTemporarily(c);
+                            continue;
+                        }
+                        if (world.getBlockState(c).calcBlockBreakingDelta(player, world, c) <= 0.0f) {
+                            skipBlockTemporarily(c);
+                            continue;
+                        }
+                        lockedTarget = c;
+                        targetAttemptTicks = 0;
+                        break;
+                    }
+                }
+            }
+
+            if (lockedTarget == null) {
+                if (turboWalkTarget == null
+                        || !isTunnelBreakable(world, turboWalkTarget)
+                        || !isPosInsideArea(turboWalkTarget)
+                        || isBlockSkipped(turboWalkTarget)) {
+                    turboWalkTarget = findNearestMatchingBlock(world, player, scanRadius);
+                }
+                if (turboWalkTarget != null) {
+                    Vec3d goal = Vec3d.ofCenter(turboWalkTarget);
+                    boolean needJump = turboWalkTarget.getY() > player.getBlockY()
+                            && Math.hypot(goal.x - player.getX(), goal.z - player.getZ()) > 0.85;
+                    walkStraightTo(client, player, goal, needJump);
+                    if (player.age % 6 == 0) {
+                        sendActionBar(client, "[v" + MOD_VERSION + "] TURBO idzie do bloków | Wykopano: " + minedBlocksCount);
+                    }
+                } else {
+                    resetMovementKeys(client);
+                    if (player.age % 12 == 0) {
+                        sendActionBar(client, "[v" + MOD_VERSION + "] TURBO: brak bloków wokół | Wykopano: " + minedBlocksCount);
+                    }
+                }
+                return;
+            }
+
+            turboWalkTarget = null;
+            int savedCooldown = breakCooldownTicks;
+            breakCooldownTicks = 0;
+            breakCooldown = 0;
+            mineSingleBlockHonestFast(client, player, world, lockedTarget, "TURBO");
+            breakCooldownTicks = savedCooldown;
+            return;
+        }
+
+        // Tryb wieloblokowy (gdy użytkownik ustawi Turbo naraz > 1 w GUI)
         Iterator<Map.Entry<BlockPos, Float>> it = packetProgress.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry<BlockPos, Float> entry = it.next();
@@ -1000,7 +1091,6 @@ public class DiamentModClient implements ClientModInitializer {
             }
         }
 
-        // Zbierz DOWOLNE odsłonięte bloki wokół gracza (bez żadnego schematu tunelu!)
         if (packetProgress.size() < turboParallel) {
             List<BlockPos> candidates = collectRandomBlocksInReach(world, player);
             Collections.shuffle(candidates, RANDOM);
@@ -1024,7 +1114,6 @@ public class DiamentModClient implements ClientModInitializer {
             }
         }
 
-        // Jeśli w zasięgu ręki nie ma już żadnych bloków — podejdź do najbliższego wewnątrz obszaru
         if (packetProgress.isEmpty()) {
             if (turboWalkTarget == null
                     || !isTunnelBreakable(world, turboWalkTarget)
@@ -1034,7 +1123,8 @@ public class DiamentModClient implements ClientModInitializer {
             }
             if (turboWalkTarget != null) {
                 Vec3d goal = Vec3d.ofCenter(turboWalkTarget);
-                boolean needJump = turboWalkTarget.getY() > player.getBlockY();
+                boolean needJump = turboWalkTarget.getY() > player.getBlockY()
+                        && Math.hypot(goal.x - player.getX(), goal.z - player.getZ()) > 0.85;
                 walkStraightTo(client, player, goal, needJump);
                 if (player.age % 6 == 0) {
                     sendActionBar(client, "[v" + MOD_VERSION + "] TURBO szuka bloków | Wykopano: " + minedBlocksCount);
@@ -1052,7 +1142,7 @@ public class DiamentModClient implements ClientModInitializer {
         resetMovementKeys(client);
 
         BlockPos lookTarget = packetProgress.keySet().iterator().next();
-        smoothLookAt(player, Vec3d.ofCenter(lookTarget), 55.0f, 45.0f);
+        smoothLookAt(player, Vec3d.ofCenter(lookTarget), 65.0f, 55.0f);
         if (player.age % 2 == 0) {
             player.swingHand(Hand.MAIN_HAND);
         }
@@ -1075,7 +1165,6 @@ public class DiamentModClient implements ClientModInitializer {
             }
             float nextProg = entry.getValue() + delta;
             if (nextProg >= 1.0f) {
-                // Celuj bezpośrednio w blok przed wysłaniem STOP_DESTROY_BLOCK (żeby serwer uznał rozbicie!)
                 smoothLookAt(player, Vec3d.ofCenter(pos), 180.0f, 180.0f);
                 Direction face = getBestHitFace(world, player, pos);
                 client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
@@ -1095,6 +1184,65 @@ public class DiamentModClient implements ClientModInitializer {
             sendActionBar(client, "[v" + MOD_VERSION + "] TURBO (x" + turboParallel
                     + ") | Wykopano (potw.): " + minedBlocksCount
                     + (pendingVerifyBreaks.isEmpty() ? "" : " | Czeka: " + pendingVerifyBreaks.size()));
+        }
+    }
+
+    private void mineSingleBlockHonestFast(MinecraftClient client, ClientPlayerEntity player, ClientWorld world, BlockPos target, String label) {
+        if (client.getNetworkHandler() == null) return;
+        BlockState targetState = world.getBlockState(target);
+        if (targetState.calcBlockBreakingDelta(player, world, target) <= 0.0f) {
+            skipBlockTemporarily(target);
+            lockedTarget = null;
+            targetAttemptTicks = 0;
+            return;
+        }
+        targetAttemptTicks++;
+        if (targetAttemptTicks >= TARGET_TIMEOUT_TICKS) {
+            client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
+                    PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK, target, getBestHitFace(world, player, target)));
+            skipBlockTemporarily(target);
+            packetProgress.remove(target);
+            packetStartTicks.remove(target);
+            lockedTarget = null;
+            targetAttemptTicks = 0;
+            sendActionBar(client, "[v" + MOD_VERSION + "] Pominięto blok po 5s — kopię następny!");
+            return;
+        }
+        resetMovementKeys(client);
+        Vec3d aimPoint = Vec3d.ofCenter(target);
+        smoothLookAt(player, aimPoint, 75.0f, 65.0f);
+        if (!packetProgress.containsKey(target) && !isAimedAt(player, aimPoint, 35.0f)) {
+            return;
+        }
+        Direction face = getBestHitFace(world, player, target);
+        if (!packetProgress.containsKey(target)) {
+            client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
+                    PlayerActionC2SPacket.Action.START_DESTROY_BLOCK, target, face));
+            packetProgress.put(target, 0.0f);
+            packetStartTicks.put(target, currentTick);
+            player.swingHand(Hand.MAIN_HAND);
+            return;
+        }
+        if (player.age % 2 == 0) {
+            player.swingHand(Hand.MAIN_HAND);
+        }
+        float delta = Math.max(0.0f, targetState.calcBlockBreakingDelta(player, world, target)) * mineSpeedFactor;
+        float nextProg = packetProgress.getOrDefault(target, 0.0f) + delta;
+        if (nextProg >= 1.0f) {
+            smoothLookAt(player, aimPoint, 180.0f, 180.0f);
+            client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
+                    PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK, target, face));
+            pendingVerifyBreaks.put(target, currentTick);
+            packetProgress.remove(target);
+            packetStartTicks.remove(target);
+            lockedTarget = null;
+            targetAttemptTicks = 0;
+        } else {
+            packetProgress.put(target, nextProg);
+        }
+        if (player.age % 6 == 0) {
+            int pct = Math.min(100, Math.round(nextProg * 100.0f));
+            sendActionBar(client, "[v" + MOD_VERSION + "] " + label + " (" + pct + "%) | Wykopano (potw.): " + minedBlocksCount);
         }
     }
 
@@ -1223,15 +1371,18 @@ public class DiamentModClient implements ClientModInitializer {
         int r = (int) Math.ceil(MINE_REACH);
 
         for (int dx = -r; dx <= r; dx++) {
-            for (int dy = 0; dy <= r; dy++) {
+            for (int dy = -1; dy <= r; dy++) {
                 for (int dz = -r; dz <= r; dz++) {
+                    // Nie kop bloku bezpośrednio pod swoimi stopami, żeby nie wpaść w przepaść
+                    if (dx == 0 && dz == 0 && dy < 0) continue;
                     BlockPos pos = new BlockPos(px + dx, py + dy, pz + dz);
                     if (isBlockSkipped(pos) || pendingVerifyBreaks.containsKey(pos)) continue;
                     if (!isPosInsideArea(pos)) continue;
                     if (eyes.distanceTo(Vec3d.ofCenter(pos)) > MINE_REACH) continue;
                     BlockState state = world.getBlockState(pos);
                     if (!isTunnelBreakable(world, pos)) continue;
-                    if (!matchesBlockFilter(state)) continue;
+                    // W trybie TURBO kopie WSZYSTKO co popadnie (respektuje tylko wykluczenia EXCLUDE)
+                    if ("EXCLUDE".equals(blockFilterMode) && !matchesBlockFilter(state)) continue;
                     if (hasExposedFace(world, pos)) {
                         exposed.add(pos);
                     } else {
@@ -1257,12 +1408,17 @@ public class DiamentModClient implements ClientModInitializer {
         for (int dx = -r; dx <= r; dx++) {
             for (int dy = -2; dy <= 5; dy++) {
                 for (int dz = -r; dz <= r; dz++) {
+                    if (dx == 0 && dz == 0 && dy < 0) continue;
                     BlockPos pos = new BlockPos(px + dx, py + dy, pz + dz);
                     if (isBlockSkipped(pos) || pendingVerifyBreaks.containsKey(pos)) continue;
                     if (!isPosInsideArea(pos)) continue;
                     BlockState state = world.getBlockState(pos);
                     if (!isTunnelBreakable(world, pos)) continue;
-                    if (!matchesBlockFilter(state)) continue;
+                    if ("TURBO".equals(botMode)) {
+                        if ("EXCLUDE".equals(blockFilterMode) && !matchesBlockFilter(state)) continue;
+                    } else if (!matchesBlockFilter(state)) {
+                        continue;
+                    }
                     if (avoidLava && isTouchingLava(world, pos)) continue;
                     double dSq = eyes.squaredDistanceTo(Vec3d.ofCenter(pos));
                     if (hasExposedFace(world, pos)) {
@@ -1278,6 +1434,31 @@ public class DiamentModClient implements ClientModInitializer {
             }
         }
         return bestExposed != null ? bestExposed : bestAny;
+    }
+
+    private static int countOresInRange(ClientWorld world, ClientPlayerEntity player, double maxRange) {
+        Vec3d eyes = player.getEyePos();
+        int px = player.getBlockX();
+        int py = player.getBlockY();
+        int pz = player.getBlockZ();
+        int r = (int) Math.ceil(maxRange);
+        double maxRangeSq = maxRange * maxRange;
+        int count = 0;
+        for (int dx = -r; dx <= r; dx++) {
+            for (int dy = -Math.min(r, 8); dy <= Math.min(r, 8); dy++) {
+                for (int dz = -r; dz <= r; dz++) {
+                    BlockPos pos = new BlockPos(px + dx, py + dy, pz + dz);
+                    if (!isPosInsideArea(pos)) continue;
+                    if (eyes.squaredDistanceTo(Vec3d.ofCenter(pos)) > maxRangeSq) continue;
+                    BlockState state = world.getBlockState(pos);
+                    if (!isTunnelBreakable(world, pos)) continue;
+                    if (!isOreBlock(state)) continue;
+                    if ("EXCLUDE".equals(blockFilterMode) && !matchesBlockFilter(state)) continue;
+                    count++;
+                }
+            }
+        }
+        return count;
     }
 
     private BlockPos findNearestOre(ClientWorld world, ClientPlayerEntity player, double maxRange) {
@@ -1303,7 +1484,8 @@ public class DiamentModClient implements ClientModInitializer {
                     BlockState state = world.getBlockState(pos);
                     if (!isTunnelBreakable(world, pos)) continue;
                     if (!isOreBlock(state)) continue;
-                    if (!matchesBlockFilter(state)) continue;
+                    // Tryb RUDY ignoruje filtr ONLY (żeby np. lista kamieni nie blokowała rud!) — respektuje tylko EXCLUDE
+                    if ("EXCLUDE".equals(blockFilterMode) && !matchesBlockFilter(state)) continue;
                     if (hasExposedFace(world, pos)) {
                         if (dSq < bestExposedDistSq) {
                             bestExposedDistSq = dSq;
@@ -1326,15 +1508,17 @@ public class DiamentModClient implements ClientModInitializer {
         if (len < 0.5) return null;
         Vec3d step = dir.multiply(1.0 / len);
 
-        for (double dist = 0.6; dist <= Math.min(MINE_REACH - 0.1, len); dist += 0.45) {
+        for (double dist = 0.5; dist <= Math.min(MINE_REACH - 0.05, len); dist += 0.35) {
             Vec3d sample = eyes.add(step.multiply(dist));
             BlockPos eyeBlock = BlockPos.ofFloored(sample);
             if (!eyeBlock.equals(goal) && isTunnelBreakable(world, eyeBlock) && !isBlockSkipped(eyeBlock) && !pendingVerifyBreaks.containsKey(eyeBlock)) {
                 return eyeBlock;
             }
-            BlockPos footBlock = BlockPos.ofFloored(sample.x, player.getY() + 0.2, sample.z);
-            if (!footBlock.equals(goal) && isTunnelBreakable(world, footBlock) && !isBlockSkipped(footBlock) && !pendingVerifyBreaks.containsKey(footBlock)) {
-                return footBlock;
+            if (goal.getY() >= player.getBlockY()) {
+                BlockPos footBlock = BlockPos.ofFloored(sample.x, player.getY() + 0.2, sample.z);
+                if (!footBlock.equals(goal) && isTunnelBreakable(world, footBlock) && !isBlockSkipped(footBlock) && !pendingVerifyBreaks.containsKey(footBlock)) {
+                    return footBlock;
+                }
             }
         }
         return null;
@@ -1353,7 +1537,7 @@ public class DiamentModClient implements ClientModInitializer {
 
     private static boolean isOreBlock(BlockState state) {
         String path = Registries.BLOCK.getId(state.getBlock()).getPath().toLowerCase(Locale.ROOT);
-        if (path.endsWith("_ore")) return true;
+        if (path.endsWith("_ore") || path.contains("_ore")) return true;
         return path.equals("ancient_debris")
                 || path.equals("gilded_blackstone")
                 || path.equals("raw_iron_block")
