@@ -157,7 +157,7 @@ public class DiamentModClient implements ClientModInitializer {
     private int showInfo(ClientPlayerEntity player) {
         if (player == null) return 0;
         player.sendMessage(Text.literal("§b[DiamentBot v" + MOD_VERSION + "] §fTUNEL 3x3 | Stan: " + (diamondRunning ? "§aWŁ." : "§cWYŁ.")
-                + " §f| Kierunek: §b" + tunnelDir.getName().toUpperCase()
+                + " §f| Kierunek: §b" + tunnelDir.name()
                 + " §f| Krok: §b" + tunnelStep
                 + " §f| Wykopano: §b" + minedBlocksCount
                 + " §f| AutoLog: " + (autoLogoutEnabled ? "§a≤" + (int) AUTO_LOGOUT_RADIUS + "m" : "§cWYŁ.")), false);
@@ -210,9 +210,9 @@ public class DiamentModClient implements ClientModInitializer {
         diamondRunning = true;
 
         player.sendMessage(Text.literal("§a[DiamentBot v" + MOD_VERSION + "] §fSTART tunelu 3x3! Kierunek: §b"
-                + tunnelDir.getName().toUpperCase() + " §f| Poziom Y: §b" + tunnelOrigin.getY()
+                + tunnelDir.name() + " §f| Poziom Y: §b" + tunnelOrigin.getY()
                 + " §f| Tryb: §b" + DIAMOND_SPEED_MODE), false);
-        sendActionBar(client, "[v" + MOD_VERSION + "] START tunelu 3x3 (" + tunnelDir.getName().toUpperCase() + ")");
+        sendActionBar(client, "[v" + MOD_VERSION + "] START tunelu 3x3 (" + tunnelDir.name() + ")");
     }
 
     private void stopDiamondBot(MinecraftClient client, String message) {
