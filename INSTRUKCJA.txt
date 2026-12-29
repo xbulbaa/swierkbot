@@ -1,15 +1,24 @@
-DiamentBot v1.4.0 (Tunel 3x3) - Minecraft Java 1.21.8 (Fabric)
-Klawisz Start/Stop: F7 | Tryb: hold
-Auto-wylogowanie: TAK (gdy gracz <= 15 kratek)
-Zabezpieczenia: stop przed lawą, pomijanie bedrocka, zbieranie dropów w tunelu, zmiana bloku po 15s, /spawn + stop przy pełnym EQ.
+DiamentBot v1.9.1 (RUDY / TUNEL / TURBO + Obszar + GUI) - Minecraft Java 1.21.8 (Fabric)
+Domyślne klawisze: Start/Stop: F7 | GUI: O | Tryb: M
+
+Nowości w v1.9.1:
+- Wyłączone zbieranie dropów — bot od razu kopie kolejne rudy / bloki
+- Tryb RUDY: automatycznie szuka i kopie wszystkie rudy widoczne przy sobie
+- Tryb TURBO: kopie co popadnie bez żadnego schematu i liczy TYLKO naprawdę wykopane (potwierdzone przez serwer) bloki
+- Zaznaczanie obszaru (zakładka "Obszar" w GUI lub /dpos1 /dpos2) — bot nie wychodzi poza wyznaczoną strefę i pokazuje ją cząsteczkami
 
 Komendy w grze:
-  /dlogout      - wlacz/wylacz auto-wylogowanie przy graczu
-  /diament info - pokaz wersje, kierunek tunelu i ile wykopano
+  /dgui                           - otworz GUI DiamentBot (4 zakladki)
+  /dstart / /dstop                - start / stop kopania
+  /dmode                          - przelacz tryb RUDY / TUNEL / TURBO
+  /dpos1 / /dpos2                 - zaznacz narozniki obszaru
+  /diament area on|off|clear|info - zarzadzaj obszarem
+  /dlogout                        - wlacz/wylacz AutoLog
+  /diament whitelist add|remove|list <nick> - whitelist graczy dla AutoLog
+  /diament info                   - pokaz ustawienia i prawdziwy licznik wykopanych blokow
 
 1. Rozpakuj ten ZIP i wrzuc pliki z zachowaniem folderow do swojego repozytorium na GitHub -> Commit changes.
-2. Wejdz w zakladke "Actions" -> poczekaj 1-2 min na zielony znaczek przy "Build DiamentBot" -> pobierz "diamentbot-1.21.8-v1.4.0-jar" z sekcji "Artifacts".
-3. Rozpakuj pobrany plik i wrzuc SAM plik diamentbot-1.21.8-1.4.0.jar prosto do folderu mods/ (bez podfolderu Artifacts/, bez -sources.jar i usun stare pliki diamentbot-*.jar).
+2. Wejdz w zakladke "Actions" -> poczekaj 1-2 min na zielony znaczek przy "Build DiamentBot" -> pobierz "diamentbot-1.21.8-v1.9.1-jar" z sekcji "Artifacts".
+3. Rozpakuj pobrany plik i wrzuc SAM plik diamentbot-1.21.8-1.9.1.jar prosto do folderu mods/ (bez podfolderu Artifacts/, bez -sources.jar i usun stare pliki diamentbot-*.jar).
 4. Odpal Minecraft Java (Fabric 1.21.8 + Fabric API).
-5. Na czacie w grze pojawi sie: [DiamentBot v1.4.0 — TUNEL 3x3 AKTYWNY!]
-6. Stan twarza do sciany, wez kilof i nacisnij F7!
+5. W grze nacisnij O (lub /dgui) aby skonfigurowac bota, potem F7 aby zaczac kopac!

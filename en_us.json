@@ -1,5 +1,7 @@
 {
-  "category.diamentbot": "DiamentBot (Box PvP)",
-  "key.category.diamentbot.main": "DiamentBot (Box PvP)",
-  "key.diamentbot.toggle": "Start / Stop Diamond Miner"
+  "category.diamentbot": "DiamentBot",
+  "key.category.diamentbot.main": "DiamentBot",
+  "key.diamentbot.toggle": "Start / Stop Mining",
+  "key.diamentbot.gui": "Open DiamentBot GUI",
+  "key.diamentbot.mode": "Switch Mode (ORES / TUNNEL / TURBO)"
 }

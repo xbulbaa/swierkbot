@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "diamentbot",
-  "version": "1.4.0",
+  "version": "1.9.1",
   "name": "DiamentBot",
   "description": "DiamentBot (Box PvP) — szybkie kopanie bloków i rud diamentu dla Minecraft Java Edition 1.21.8.",
   "authors": [

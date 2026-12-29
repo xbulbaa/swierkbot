@@ -1,5 +1,7 @@
 {
-  "category.diamentbot": "DiamentBot (Box PvP)",
-  "key.category.diamentbot.main": "DiamentBot (Box PvP)",
-  "key.diamentbot.toggle": "Start / Stop kopanie diamentów"
+  "category.diamentbot": "DiamentBot",
+  "key.category.diamentbot.main": "DiamentBot",
+  "key.diamentbot.toggle": "Start / Stop kopania",
+  "key.diamentbot.gui": "Otwórz GUI DiamentBot",
+  "key.diamentbot.mode": "Przełącz tryb (RUDY / TUNEL / TURBO)"
 }

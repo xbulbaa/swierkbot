@@ -1,132 +1,586 @@
 package pl.swierkbot;
 
+import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.DrawContext;
+import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.gui.widget.ButtonWidget;
+import net.minecraft.client.gui.widget.TextFieldWidget;
 import net.minecraft.client.network.AbstractClientPlayerEntity;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.InputUtil;
 import net.minecraft.client.world.ClientWorld;
-import net.minecraft.entity.Entity;
-import net.minecraft.entity.ItemEntity;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket;
+import net.minecraft.particle.ParticleTypes;
+import net.minecraft.registry.Registries;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
+import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import org.lwjgl.glfw.GLFW;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 
 /**
- * DiamentBot v1.4.0 — Automatyczne kopanie tunelu 3x3 dla Minecraft Java 1.21.8
+ * DiamentBot v1.9.1 — Kopanie rud, swobodny tryb TURBO (bez schematu, prawdziwy licznik),
+ * TUNEL WxH, zaznaczanie obszaru i GUI w Minecraft (1.21.8)
  *
- * Klawisz Start / Stop: F7
- * Tryb kopania: hold (domyślnie "hold" = trzyma LPM)
- * Auto-wylogowanie (gdy gracz w promieniu <= 15 m): WŁ.
+ * Domyślne klawisze (do zmiany w GUI lub w Opcje -> Sterowanie):
+ *   Start / Stop: F7
+ *   Otwórz GUI:   O
+ *   Zmień tryb:   M (RUDY / TUNEL / TURBO)
  *
  * Komendy klienckie:
- *   /dlogout (lub /diament logout) — włącz/wyłącz auto-wylogowanie przy graczu
- *   /diament info                  — pokaż wersję, kierunek tunelu i ile wykopano
+ *   /dgui                           — otwórz GUI DiamentBot (4 zakładki)
+ *   /dstart / /dstop                — uruchom / zatrzymaj kopanie
+ *   /dmode                          — przełącz tryb RUDY / TUNEL / TURBO
+ *   /dpos1 / /dpos2                 — ustaw narożnik 1 / 2 obszaru w miejscu stania
+ *   /dlogout                        — włącz / wyłącz AutoLog
+ *   /diament area on|off|clear|info — zarządzaj zaznaczonym obszarem
+ *   /diament whitelist add|remove|list <nick> — whitelist graczy dla AutoLog
+ *   /diament info                   — pokaż ustawienia i prawdziwy licznik wykopanych bloków
  */
 public class DiamentModClient implements ClientModInitializer {
 
-    private static final String MOD_VERSION = "1.4.0";
+    private static final String MOD_VERSION = "1.9.1";
     private static final boolean DIAMOND_MINER_ENABLED = true;
-    private static final boolean DIAMOND_AVOID_LAVA = true;
-    private static final String DIAMOND_SPEED_MODE = "hold";
-    private static final int DIAMOND_PARALLEL_LIMIT = 2;
-    private static final boolean COLLECT_DROPS = true;
     private static final boolean STOP_ON_FULL_INVENTORY = true;
     private static final int MIN_PICKAXE_DURABILITY = 10;
-    private static final double AUTO_LOGOUT_RADIUS = 15.0;
     private static final double MINE_REACH = 4.35;
-    private static final int TARGET_TIMEOUT_TICKS = 300; // 15 sekund na jeden blok
-    private static final int DROP_TIMEOUT_TICKS = 60; // 3 sekundy na podejście do dropu w tunelu
-    private static final int DROP_SKIP_COOLDOWN_TICKS = 200;
+    private static final int TARGET_TIMEOUT_TICKS = 100; // 5 sekund na jeden blok — potem kopie następny!
+    private static final int SKIP_COOLDOWN_TICKS = 600; // 30 sekund przerwy zanim wróci do pominiętego bloku
+    private static final int SERVER_CONFIRM_TIMEOUT_TICKS = 22; // ~1.1 s na potwierdzenie rozbicia bloku przez serwer
     private static final String SELECTED_RESOURCES = "Diament, Szmaragd, Złoto, Żelazo, Miedź, Węgiel, Redstone, Lazuryt, Netheryt, Kwarc";
 
-    // Kolejność kopania w przekroju 3x3: najpierw środek (pierś, nogi, głowa), potem lewo, potem prawo
-    private static final int[] SLICE_DY_ORDER = {1, 0, 2};
-    private static final int[] SLICE_SIDE_ORDER = {0, -1, 1};
+    private static final Path CONFIG_PATH = FabricLoader.getInstance().getConfigDir().resolve("diamentbot.properties");
+
+    // --- Konfiguracja zapisywana w config/diamentbot.properties ---
+    private static String botMode = "RUDY"; // "RUDY", "TUNEL", "TURBO"
+    private static float mineSpeedFactor = 0.75f; // 0.30 - 2.00
+    private static int breakCooldownTicks = 6; // 0 - 20 ticków przerwy między blokami (RUDY / TUNEL)
+    private static int turboParallel = 2; // 1 - 6 bloków naraz w trybie TURBO
+    private static int tunnelWidth = 3; // 1 - 5
+    private static int tunnelHeight = 3; // 2 - 5
+    private static int scanRadius = 4; // 4 - 24 (zasięg szukania rud / bloków)
+    private static boolean mineNearbyOres = true; // w trybie TUNEL wykopuje też widoczne rudy w zasięgu
+    private static boolean autoLogoutEnabled = true;
+    private static double autoLogoutRadius = 15.0; // 3 - 50
+    private static boolean avoidLava = true;
+    private static boolean collectDrops = false; // domyślnie WYŁĄCZONE (bot nie marnuje czasu na zbieranie)
+    private static String blockFilterMode = "ALL"; // "ALL", "ONLY", "EXCLUDE"
+    private static final List<String> blockFilterList = new ArrayList<>();
+    private static final List<String> logoutWhitelist = new ArrayList<>();
+
+    // --- Zaznaczony obszar (bot nie może z niego wyjść ani kopać poza nim) ---
+    private static boolean areaEnabled = false;
+    private static BlockPos areaPos1 = null;
+    private static BlockPos areaPos2 = null;
 
     private static KeyBinding diamondToggleKey;
+    private static KeyBinding openGuiKey;
+    private static KeyBinding toggleModeKey;
+
     private static boolean diamondRunning = false;
-    private static boolean autoLogoutEnabled = true;
     private static boolean welcomed = false;
+    private static boolean announcedFirstBreak = false;
 
     private static BlockPos tunnelOrigin = null;
     private static Direction tunnelDir = Direction.NORTH;
     private static Direction tunnelRight = Direction.EAST;
     private static int tunnelStep = 1;
+    // Liczy WYŁĄCZNIE bloki, które naprawdę zniknęły w świecie (potwierdzone przez serwer!)
     private static int minedBlocksCount = 0;
 
     private static BlockPos lockedTarget = null;
     private static int targetAttemptTicks = 0;
-    private static UUID timedDropUuid = null;
-    private static int dropAttemptTicks = 0;
-    private static final Set<BlockPos> skippedTargets = new HashSet<>();
-    private static final Map<UUID, Integer> skippedDrops = new HashMap<>();
+    private static int breakCooldown = 0;
+    // Bloki pominięte czasowo (po 5 s bez rozbicia lub gdy serwer odrzucił rozbicie) -> tick wygaśnięcia
+    private static final Map<BlockPos, Integer> skippedCooldowns = new HashMap<>();
     private static final Map<BlockPos, Float> packetProgress = new HashMap<>();
     private static final Map<BlockPos, Integer> packetStartTicks = new HashMap<>();
+    // Bloki, dla których wysłano STOP_DESTROY_BLOCK i czekamy na faktyczne zniknięcie ze świata
+    private static final Map<BlockPos, Integer> pendingVerifyBreaks = new HashMap<>();
+    private static final Random RANDOM = new Random();
+    private static int currentTick = 0;
+    private static BlockPos turboWalkTarget = null;
 
     @Override
     public void onInitializeClient() {
+        loadConfig();
+
         diamondToggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.diamentbot.toggle",
                 InputUtil.Type.KEYSYM,
                 GLFW.GLFW_KEY_F7,
                 "category.diamentbot"
         ));
+        openGuiKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.diamentbot.gui",
+                InputUtil.Type.KEYSYM,
+                GLFW.GLFW_KEY_O,
+                "category.diamentbot"
+        ));
+        toggleModeKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.diamentbot.mode",
+                InputUtil.Type.KEYSYM,
+                GLFW.GLFW_KEY_M,
+                "category.diamentbot"
+        ));
 
         registerCommands();
-        // START_CLIENT_TICK uruchamia się PRZED KeyboardInput.tick() — dzięki temu W i LPM działają natychmiast
         ClientTickEvents.START_CLIENT_TICK.register(this::onClientTick);
-        System.out.println("[DiamentBot v" + MOD_VERSION + "] TUNEL 3x3 zaladowany! Klawisz: F7");
+        System.out.println("[DiamentBot v" + MOD_VERSION + "] Zaladowano! Tryb: " + botMode + " | GUI: O | Start/Stop: F7");
+    }
+
+    private static void loadConfig() {
+        if (!Files.exists(CONFIG_PATH)) {
+            return;
+        }
+        Properties props = new Properties();
+        try (InputStream in = Files.newInputStream(CONFIG_PATH)) {
+            props.load(in);
+            String m = props.getProperty("botMode", botMode).toUpperCase(Locale.ROOT);
+            if ("TURBO".equals(m) || "TUNEL".equals(m) || "RUDY".equals(m)) {
+                botMode = m;
+            } else {
+                botMode = "RUDY";
+            }
+            mineSpeedFactor = clampFloat(parseFloat(props.getProperty("mineSpeedFactor"), mineSpeedFactor), 0.30f, 2.00f);
+            breakCooldownTicks = MathHelper.clamp(parseInt(props.getProperty("breakCooldownTicks"), breakCooldownTicks), 0, 20);
+            turboParallel = MathHelper.clamp(parseInt(props.getProperty("turboParallel"), turboParallel), 1, 6);
+            tunnelWidth = MathHelper.clamp(parseInt(props.getProperty("tunnelWidth"), tunnelWidth), 1, 5);
+            tunnelHeight = MathHelper.clamp(parseInt(props.getProperty("tunnelHeight"), tunnelHeight), 2, 5);
+            scanRadius = MathHelper.clamp(parseInt(props.getProperty("scanRadius"), scanRadius), 4, 24);
+            mineNearbyOres = Boolean.parseBoolean(props.getProperty("mineNearbyOres", String.valueOf(mineNearbyOres)));
+            autoLogoutEnabled = Boolean.parseBoolean(props.getProperty("autoLogoutEnabled", String.valueOf(autoLogoutEnabled)));
+            autoLogoutRadius = MathHelper.clamp(parseDouble(props.getProperty("autoLogoutRadius"), autoLogoutRadius), 3.0, 50.0);
+            avoidLava = Boolean.parseBoolean(props.getProperty("avoidLava", String.valueOf(avoidLava)));
+            collectDrops = Boolean.parseBoolean(props.getProperty("collectDrops", "false"));
+            areaEnabled = Boolean.parseBoolean(props.getProperty("areaEnabled", "false"));
+            areaPos1 = parseBlockPos(props.getProperty("areaPos1"));
+            areaPos2 = parseBlockPos(props.getProperty("areaPos2"));
+
+            String fm = props.getProperty("blockFilterMode", blockFilterMode).toUpperCase(Locale.ROOT);
+            if ("ONLY".equals(fm) || "EXCLUDE".equals(fm)) {
+                blockFilterMode = fm;
+            } else {
+                blockFilterMode = "ALL";
+            }
+
+            blockFilterList.clear();
+            String rawBlocks = props.getProperty("blockFilterList", "");
+            if (!rawBlocks.isBlank()) {
+                for (String s : rawBlocks.split(",")) {
+                    String norm = normalizeBlockName(s);
+                    if (!norm.isEmpty() && !blockFilterList.contains(norm)) {
+                        blockFilterList.add(norm);
+                    }
+                }
+            }
+
+            logoutWhitelist.clear();
+            String rawNicks = props.getProperty("logoutWhitelist", "");
+            if (!rawNicks.isBlank()) {
+                for (String s : rawNicks.split(",")) {
+                    String trimmed = s.trim();
+                    if (!trimmed.isEmpty() && !containsIgnoreCase(logoutWhitelist, trimmed)) {
+                        logoutWhitelist.add(trimmed);
+                    }
+                }
+            }
+        } catch (IOException e) {
+            System.out.println("[DiamentBot] Blad odczytu config: " + e.getMessage());
+        }
+    }
+
+    private static void saveConfig() {
+        Properties props = new Properties();
+        props.setProperty("botMode", botMode);
+        props.setProperty("mineSpeedFactor", String.format(Locale.US, "%.2f", mineSpeedFactor));
+        props.setProperty("breakCooldownTicks", String.valueOf(breakCooldownTicks));
+        props.setProperty("turboParallel", String.valueOf(turboParallel));
+        props.setProperty("tunnelWidth", String.valueOf(tunnelWidth));
+        props.setProperty("tunnelHeight", String.valueOf(tunnelHeight));
+        props.setProperty("scanRadius", String.valueOf(scanRadius));
+        props.setProperty("mineNearbyOres", String.valueOf(mineNearbyOres));
+        props.setProperty("autoLogoutEnabled", String.valueOf(autoLogoutEnabled));
+        props.setProperty("autoLogoutRadius", String.format(Locale.US, "%.0f", autoLogoutRadius));
+        props.setProperty("avoidLava", String.valueOf(avoidLava));
+        props.setProperty("collectDrops", String.valueOf(collectDrops));
+        props.setProperty("areaEnabled", String.valueOf(areaEnabled));
+        props.setProperty("areaPos1", areaPos1 != null ? formatBlockPos(areaPos1) : "");
+        props.setProperty("areaPos2", areaPos2 != null ? formatBlockPos(areaPos2) : "");
+        props.setProperty("blockFilterMode", blockFilterMode);
+        props.setProperty("blockFilterList", String.join(",", blockFilterList));
+        props.setProperty("logoutWhitelist", String.join(",", logoutWhitelist));
+        try {
+            Files.createDirectories(CONFIG_PATH.getParent());
+            try (OutputStream out = Files.newOutputStream(CONFIG_PATH)) {
+                props.store(out, "DiamentBot v" + MOD_VERSION + " settings");
+            }
+        } catch (IOException e) {
+            System.out.println("[DiamentBot] Blad zapisu config: " + e.getMessage());
+        }
+    }
+
+    private static String formatBlockPos(BlockPos p) {
+        return p.getX() + "," + p.getY() + "," + p.getZ();
+    }
+
+    private static BlockPos parseBlockPos(String s) {
+        if (s == null || s.isBlank()) return null;
+        String[] parts = s.trim().split(",");
+        if (parts.length != 3) return null;
+        try {
+            return new BlockPos(Integer.parseInt(parts[0].trim()), Integer.parseInt(parts[1].trim()), Integer.parseInt(parts[2].trim()));
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static float parseFloat(String s, float def) {
+        if (s == null) return def;
+        try {
+            return Float.parseFloat(s.trim().replace(',', '.'));
+        } catch (NumberFormatException e) {
+            return def;
+        }
+    }
+
+    private static double parseDouble(String s, double def) {
+        if (s == null) return def;
+        try {
+            return Double.parseDouble(s.trim().replace(',', '.'));
+        } catch (NumberFormatException e) {
+            return def;
+        }
+    }
+
+    private static int parseInt(String s, int def) {
+        if (s == null) return def;
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (NumberFormatException e) {
+            return def;
+        }
+    }
+
+    private static float clampFloat(float v, float min, float max) {
+        return Math.max(min, Math.min(max, v));
+    }
+
+    private static String normalizeBlockName(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.ROOT);
+        if (s.startsWith("minecraft:")) {
+            s = s.substring("minecraft:".length());
+        }
+        return s;
+    }
+
+    private static boolean containsIgnoreCase(List<String> list, String value) {
+        for (String item : list) {
+            if (item.equalsIgnoreCase(value)) return true;
+        }
+        return false;
+    }
+
+    private static boolean isNickWhitelisted(String name) {
+        return containsIgnoreCase(logoutWhitelist, name);
+    }
+
+    private static boolean hasValidArea() {
+        return areaEnabled && areaPos1 != null && areaPos2 != null;
+    }
+
+    private static int getAreaMinX() { return Math.min(areaPos1.getX(), areaPos2.getX()); }
+    private static int getAreaMaxX() { return Math.max(areaPos1.getX(), areaPos2.getX()); }
+    private static int getAreaMinY() { return Math.min(areaPos1.getY(), areaPos2.getY()); }
+    private static int getAreaMaxY() { return Math.max(areaPos1.getY(), areaPos2.getY()); }
+    private static int getAreaMinZ() { return Math.min(areaPos1.getZ(), areaPos2.getZ()); }
+    private static int getAreaMaxZ() { return Math.max(areaPos1.getZ(), areaPos2.getZ()); }
+
+    private static boolean isPosInsideArea(BlockPos pos) {
+        if (!hasValidArea()) return true;
+        return pos.getX() >= getAreaMinX() && pos.getX() <= getAreaMaxX()
+                && pos.getY() >= getAreaMinY() && pos.getY() <= getAreaMaxY()
+                && pos.getZ() >= getAreaMinZ() && pos.getZ() <= getAreaMaxZ();
+    }
+
+    private static boolean isPlayerInsideArea(Vec3d pos) {
+        if (!hasValidArea()) return true;
+        return pos.x >= getAreaMinX() + 0.05 && pos.x <= getAreaMaxX() + 0.95
+                && pos.z >= getAreaMinZ() + 0.05 && pos.z <= getAreaMaxZ() + 0.95;
+    }
+
+    private static Vec3d getAreaCenter() {
+        return new Vec3d(
+                (getAreaMinX() + getAreaMaxX() + 1) * 0.5,
+                (getAreaMinY() + getAreaMaxY()) * 0.5,
+                (getAreaMinZ() + getAreaMaxZ() + 1) * 0.5
+        );
+    }
+
+    private static String getAreaSummary() {
+        if (areaPos1 == null || areaPos2 == null) return "nie ustawiony";
+        int sx = getAreaMaxX() - getAreaMinX() + 1;
+        int sy = getAreaMaxY() - getAreaMinY() + 1;
+        int sz = getAreaMaxZ() - getAreaMinZ() + 1;
+        return sx + "x" + sy + "x" + sz;
+    }
+
+    private static String getTunnelLabel() {
+        return tunnelWidth + "x" + tunnelHeight;
+    }
+
+    private static String getModeDisplay() {
+        return switch (botMode) {
+            case "TURBO" -> "TURBO (swobodny)";
+            case "TUNEL" -> "TUNEL " + getTunnelLabel();
+            default -> "RUDY (zasięg " + scanRadius + ")";
+        };
     }
 
     private void registerCommands() {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
+            dispatcher.register(ClientCommandManager.literal("dgui")
+                    .executes(ctx -> openGuiNextTick()));
+
+            dispatcher.register(ClientCommandManager.literal("dstart")
+                    .executes(ctx -> {
+                        MinecraftClient mc = MinecraftClient.getInstance();
+                        if (mc.player != null && !diamondRunning) {
+                            startBot(mc, mc.player);
+                        }
+                        return 1;
+                    }));
+
+            dispatcher.register(ClientCommandManager.literal("dstop")
+                    .executes(ctx -> {
+                        MinecraftClient mc = MinecraftClient.getInstance();
+                        if (diamondRunning) {
+                            stopDiamondBot(mc, getModeDisplay() + " ZATRZYMANY (/dstop). Wykopano (potw.): " + minedBlocksCount);
+                        }
+                        return 1;
+                    }));
+
+            dispatcher.register(ClientCommandManager.literal("dmode")
+                    .executes(ctx -> toggleBotMode(MinecraftClient.getInstance())));
+
+            dispatcher.register(ClientCommandManager.literal("dpos1")
+                    .executes(ctx -> setAreaCorner(ctx.getSource().getPlayer(), true)));
+
+            dispatcher.register(ClientCommandManager.literal("dpos2")
+                    .executes(ctx -> setAreaCorner(ctx.getSource().getPlayer(), false)));
+
             dispatcher.register(ClientCommandManager.literal("dlogout")
                     .executes(ctx -> toggleAutoLogout(ctx.getSource().getPlayer())));
 
             dispatcher.register(ClientCommandManager.literal("diament")
+                    .then(ClientCommandManager.literal("gui")
+                            .executes(ctx -> openGuiNextTick()))
+                    .then(ClientCommandManager.literal("start")
+                            .executes(ctx -> {
+                                MinecraftClient mc = MinecraftClient.getInstance();
+                                if (mc.player != null && !diamondRunning) {
+                                    startBot(mc, mc.player);
+                                }
+                                return 1;
+                            }))
+                    .then(ClientCommandManager.literal("stop")
+                            .executes(ctx -> {
+                                MinecraftClient mc = MinecraftClient.getInstance();
+                                if (diamondRunning) {
+                                    stopDiamondBot(mc, getModeDisplay() + " ZATRZYMANY. Wykopano (potw.): " + minedBlocksCount);
+                                }
+                                return 1;
+                            }))
+                    .then(ClientCommandManager.literal("mode")
+                            .executes(ctx -> toggleBotMode(MinecraftClient.getInstance())))
+                    .then(ClientCommandManager.literal("pos1")
+                            .executes(ctx -> setAreaCorner(ctx.getSource().getPlayer(), true)))
+                    .then(ClientCommandManager.literal("pos2")
+                            .executes(ctx -> setAreaCorner(ctx.getSource().getPlayer(), false)))
+                    .then(ClientCommandManager.literal("area")
+                            .then(ClientCommandManager.literal("on")
+                                    .executes(ctx -> {
+                                        areaEnabled = true;
+                                        saveConfig();
+                                        ClientPlayerEntity p = ctx.getSource().getPlayer();
+                                        if (p != null) {
+                                            p.sendMessage(Text.literal("§b[DiamentBot] §fObszar: §aWŁ. §7(" + getAreaSummary() + ")"), false);
+                                        }
+                                        return 1;
+                                    }))
+                            .then(ClientCommandManager.literal("off")
+                                    .executes(ctx -> {
+                                        areaEnabled = false;
+                                        saveConfig();
+                                        ClientPlayerEntity p = ctx.getSource().getPlayer();
+                                        if (p != null) {
+                                            p.sendMessage(Text.literal("§b[DiamentBot] §fObszar: §cWYŁ."), false);
+                                        }
+                                        return 1;
+                                    }))
+                            .then(ClientCommandManager.literal("clear")
+                                    .executes(ctx -> {
+                                        areaPos1 = null;
+                                        areaPos2 = null;
+                                        areaEnabled = false;
+                                        saveConfig();
+                                        ClientPlayerEntity p = ctx.getSource().getPlayer();
+                                        if (p != null) {
+                                            p.sendMessage(Text.literal("§b[DiamentBot] §fWyczyszczono obszar."), false);
+                                        }
+                                        return 1;
+                                    }))
+                            .then(ClientCommandManager.literal("info")
+                                    .executes(ctx -> {
+                                        ClientPlayerEntity p = ctx.getSource().getPlayer();
+                                        if (p != null) {
+                                            p.sendMessage(Text.literal("§b[DiamentBot] §fObszar: "
+                                                    + (hasValidArea() ? "§aWŁ." : "§cWYŁ.")
+                                                    + " §f| " + getAreaSummary()
+                                                    + " §7| P1=" + (areaPos1 != null ? formatBlockPos(areaPos1) : "-")
+                                                    + " P2=" + (areaPos2 != null ? formatBlockPos(areaPos2) : "-")), false);
+                                        }
+                                        return 1;
+                                    })))
                     .then(ClientCommandManager.literal("logout")
                             .executes(ctx -> toggleAutoLogout(ctx.getSource().getPlayer())))
+                    .then(ClientCommandManager.literal("whitelist")
+                            .then(ClientCommandManager.literal("add")
+                                    .then(ClientCommandManager.argument("nick", StringArgumentType.word())
+                                            .executes(ctx -> {
+                                                String nick = StringArgumentType.getString(ctx, "nick").trim();
+                                                if (!nick.isEmpty() && !containsIgnoreCase(logoutWhitelist, nick)) {
+                                                    logoutWhitelist.add(nick);
+                                                    saveConfig();
+                                                }
+                                                ClientPlayerEntity p = ctx.getSource().getPlayer();
+                                                if (p != null) {
+                                                    p.sendMessage(Text.literal("§b[DiamentBot] §fDodano do whitelisty AutoLog: §a" + nick), false);
+                                                }
+                                                return 1;
+                                            })))
+                            .then(ClientCommandManager.literal("remove")
+                                    .then(ClientCommandManager.argument("nick", StringArgumentType.word())
+                                            .executes(ctx -> {
+                                                String nick = StringArgumentType.getString(ctx, "nick").trim();
+                                                logoutWhitelist.removeIf(s -> s.equalsIgnoreCase(nick));
+                                                saveConfig();
+                                                ClientPlayerEntity p = ctx.getSource().getPlayer();
+                                                if (p != null) {
+                                                    p.sendMessage(Text.literal("§b[DiamentBot] §fUsunięto z whitelisty AutoLog: §e" + nick), false);
+                                                }
+                                                return 1;
+                                            })))
+                            .then(ClientCommandManager.literal("list")
+                                    .executes(ctx -> {
+                                        ClientPlayerEntity p = ctx.getSource().getPlayer();
+                                        if (p != null) {
+                                            String txt = logoutWhitelist.isEmpty() ? "(pusta)" : String.join(", ", logoutWhitelist);
+                                            p.sendMessage(Text.literal("§b[DiamentBot] §fWhitelist AutoLog: §f" + txt), false);
+                                        }
+                                        return 1;
+                                    })))
                     .then(ClientCommandManager.literal("info")
                             .executes(ctx -> showInfo(ctx.getSource().getPlayer()))));
         });
     }
 
+    private static int setAreaCorner(ClientPlayerEntity player, boolean first) {
+        if (player == null) return 0;
+        BlockPos pos = player.getBlockPos();
+        if (first) {
+            areaPos1 = pos;
+        } else {
+            areaPos2 = pos;
+        }
+        if (areaPos1 != null && areaPos2 != null) {
+            areaEnabled = true;
+        }
+        saveConfig();
+        player.sendMessage(Text.literal("§b[DiamentBot v" + MOD_VERSION + "] §fUstawiono "
+                + (first ? "§aPos1" : "§aPos2") + " §f= §e" + formatBlockPos(pos)
+                + (hasValidArea() ? " §7(obszar AKTYWNY: " + getAreaSummary() + ")" : " §7(ustaw drugi narożnik)")), false);
+        return 1;
+    }
+
+    private int openGuiNextTick() {
+        MinecraftClient mc = MinecraftClient.getInstance();
+        mc.execute(() -> mc.setScreen(new DiamentConfigScreen(null)));
+        return 1;
+    }
+
+    private static void cycleBotMode() {
+        botMode = switch (botMode) {
+            case "RUDY" -> "TUNEL";
+            case "TUNEL" -> "TURBO";
+            default -> "RUDY";
+        };
+        turboWalkTarget = null;
+        lockedTarget = null;
+        targetAttemptTicks = 0;
+        saveConfig();
+    }
+
+    private int toggleBotMode(MinecraftClient mc) {
+        cycleBotMode();
+        String msg = "§b[DiamentBot v" + MOD_VERSION + "] §fTryb: §e" + getModeDisplay()
+                + " §f| Tempo: §b" + String.format(Locale.US, "%.2f", mineSpeedFactor) + "x"
+                + ("TURBO".equals(botMode) ? " §f| Naraz: §b" + turboParallel : " §f| Przerwa: §b" + breakCooldownTicks + "t");
+        if (mc.player != null) {
+            mc.player.sendMessage(Text.literal(msg), false);
+        }
+        sendActionBar(mc, "[v" + MOD_VERSION + "] Tryb: " + getModeDisplay());
+        return 1;
+    }
+
     private int toggleAutoLogout(ClientPlayerEntity player) {
         if (player == null) return 0;
         autoLogoutEnabled = !autoLogoutEnabled;
-        player.sendMessage(Text.literal("§b[DiamentBot v" + MOD_VERSION + "] §fAuto-wylogowanie (≤ " + (int) AUTO_LOGOUT_RADIUS + " m): "
+        saveConfig();
+        player.sendMessage(Text.literal("§b[DiamentBot v" + MOD_VERSION + "] §fAuto-wylogowanie (≤ " + (int) autoLogoutRadius + " m): "
                 + (autoLogoutEnabled ? "§aWŁ." : "§cWYŁ.")), false);
         return 1;
     }
 
     private int showInfo(ClientPlayerEntity player) {
         if (player == null) return 0;
-        player.sendMessage(Text.literal("§b[DiamentBot v" + MOD_VERSION + "] §fTUNEL 3x3 | Stan: " + (diamondRunning ? "§aWŁ." : "§cWYŁ.")
-                + " §f| Kierunek: §b" + tunnelDir.getName().toUpperCase()
-                + " §f| Krok: §b" + tunnelStep
-                + " §f| Wykopano: §b" + minedBlocksCount
-                + " §f| AutoLog: " + (autoLogoutEnabled ? "§a≤" + (int) AUTO_LOGOUT_RADIUS + "m" : "§cWYŁ.")), false);
+        String filterLabel = switch (blockFilterMode) {
+            case "ONLY" -> "tylko (" + blockFilterList.size() + ")";
+            case "EXCLUDE" -> "bez (" + blockFilterList.size() + ")";
+            default -> "wszystkie";
+        };
+        player.sendMessage(Text.literal("§b[DiamentBot v" + MOD_VERSION + "] §f" + getModeDisplay()
+                + " | Stan: " + (diamondRunning ? "§aWŁ." : "§cWYŁ.")
+                + " §f| Wykopano (potw.): §a" + minedBlocksCount
+                + " §f| Bloki: §b" + filterLabel
+                + " §f| Obszar: " + (hasValidArea() ? "§a" + getAreaSummary() : "§7WYŁ.")
+                + " §f| AutoLog: " + (autoLogoutEnabled ? "§a≤" + (int) autoLogoutRadius + "m (wl:" + logoutWhitelist.size() + ")" : "§cWYŁ.")), false);
         return 1;
     }
 
@@ -135,69 +589,177 @@ public class DiamentModClient implements ClientModInitializer {
             welcomed = false;
             return;
         }
+        currentTick++;
 
         if (!welcomed) {
             welcomed = true;
+            String toggleName = diamondToggleKey.getBoundKeyLocalizedText().getString();
+            String guiName = openGuiKey.getBoundKeyLocalizedText().getString();
+            String modeName = toggleModeKey.getBoundKeyLocalizedText().getString();
             client.player.sendMessage(Text.literal("§a§l========================================"), false);
-            client.player.sendMessage(Text.literal("§a§l[DiamentBot v" + MOD_VERSION + " — TUNEL 3x3 AKTYWNY!]"), false);
-            client.player.sendMessage(Text.literal("§fStań twarzą w stronę ściany i wciśnij §bF7 §f(auto-log: §b/dlogout§f)"), false);
+            client.player.sendMessage(Text.literal("§a§l[DiamentBot v" + MOD_VERSION + " — " + getModeDisplay() + "]"), false);
+            client.player.sendMessage(Text.literal("§fGUI: §b" + guiName + " §f(/dgui) | Start/Stop: §b" + toggleName + " §f| Tryb: §b" + modeName + " §f| Obszar: §b/dpos1 /dpos2"), false);
             client.player.sendMessage(Text.literal("§a§l========================================"), false);
+        }
+
+        // Pokazuj narożniki/krawędzie zaznaczonego obszaru cząsteczkami
+        if (hasValidArea() && currentTick % 12 == 0) {
+            spawnAreaOutlineParticles(client.world, client.player);
+        }
+
+        while (openGuiKey.wasPressed()) {
+            client.setScreen(new DiamentConfigScreen(client.currentScreen));
+        }
+
+        while (toggleModeKey.wasPressed()) {
+            toggleBotMode(client);
         }
 
         while (diamondToggleKey.wasPressed()) {
             if (!DIAMOND_MINER_ENABLED) {
                 sendActionBar(client, "DiamentBot jest wyłączony w konfiguracji.");
             } else if (!diamondRunning) {
-                startTunnel(client, client.player);
+                startBot(client, client.player);
             } else {
-                stopDiamondBot(client, "Tunel 3x3 ZATRZYMANY. Długość: " + Math.max(0, tunnelStep - 1) + " | Wykopano: " + minedBlocksCount);
+                stopDiamondBot(client, getModeDisplay() + " ZATRZYMANY. Wykopano (potw.): " + minedBlocksCount);
             }
         }
 
+        // Czyść wygasłe blokady czasowe i weryfikuj, czy wysłane bloki NAPRAWDĘ zniknęły w świecie
+        if (currentTick % 20 == 0 && !skippedCooldowns.isEmpty()) {
+            skippedCooldowns.entrySet().removeIf(e -> currentTick >= e.getValue());
+        }
+        verifyPendingBreaks(client.world, client.player);
+
         if (!diamondRunning) return;
 
-        tickTunnel(client, client.player, client.world);
+        tickBot(client, client.player, client.world);
     }
 
-    private void startTunnel(MinecraftClient client, ClientPlayerEntity player) {
+    private static void skipBlockTemporarily(BlockPos pos) {
+        if (pos != null) {
+            skippedCooldowns.put(pos, currentTick + SKIP_COOLDOWN_TICKS);
+        }
+    }
+
+    private static boolean isBlockSkipped(BlockPos pos) {
+        Integer until = skippedCooldowns.get(pos);
+        if (until == null) return false;
+        if (currentTick >= until) {
+            skippedCooldowns.remove(pos);
+            return false;
+        }
+        return true;
+    }
+
+    private void spawnAreaOutlineParticles(ClientWorld world, ClientPlayerEntity player) {
+        int minX = getAreaMinX();
+        int maxX = getAreaMaxX() + 1;
+        int minY = getAreaMinY();
+        int maxY = getAreaMaxY() + 1;
+        int minZ = getAreaMinZ();
+        int maxZ = getAreaMaxZ() + 1;
+
+        double[] xs = {minX, maxX};
+        double[] ys = {minY, maxY};
+        double[] zs = {minZ, maxZ};
+        for (double x : xs) {
+            for (double y : ys) {
+                for (double z : zs) {
+                    if (player.squaredDistanceTo(x, y, z) <= 40 * 40) {
+                        world.addParticleClient(ParticleTypes.HAPPY_VILLAGER, x, y, z, 0.0, 0.0, 0.0);
+                    }
+                }
+            }
+        }
+        // Środek krawędzi poziomych na wysokości gracza
+        double py = MathHelper.clamp(player.getY() + 0.5, minY, maxY);
+        int step = Math.max(1, Math.max(maxX - minX, maxZ - minZ) / 6);
+        for (int x = minX; x <= maxX; x += step) {
+            if (player.squaredDistanceTo(x, py, minZ) <= 32 * 32) {
+                world.addParticleClient(ParticleTypes.HAPPY_VILLAGER, x, py, minZ, 0.0, 0.0, 0.0);
+            }
+            if (player.squaredDistanceTo(x, py, maxZ) <= 32 * 32) {
+                world.addParticleClient(ParticleTypes.HAPPY_VILLAGER, x, py, maxZ, 0.0, 0.0, 0.0);
+            }
+        }
+        for (int z = minZ; z <= maxZ; z += step) {
+            if (player.squaredDistanceTo(minX, py, z) <= 32 * 32) {
+                world.addParticleClient(ParticleTypes.HAPPY_VILLAGER, minX, py, z, 0.0, 0.0, 0.0);
+            }
+            if (player.squaredDistanceTo(maxX, py, z) <= 32 * 32) {
+                world.addParticleClient(ParticleTypes.HAPPY_VILLAGER, maxX, py, z, 0.0, 0.0, 0.0);
+            }
+        }
+    }
+
+    // Jedyne miejsce, gdzie rośnie licznik wykopanych bloków — tylko po FAKTYCZNYM zniknięciu bloku w świecie!
+    private static void verifyPendingBreaks(ClientWorld world, ClientPlayerEntity player) {
+        if (pendingVerifyBreaks.isEmpty()) return;
+        Iterator<Map.Entry<BlockPos, Integer>> it = pendingVerifyBreaks.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<BlockPos, Integer> entry = it.next();
+            BlockPos pos = entry.getKey();
+            int sentAt = entry.getValue();
+            if (!isTunnelBreakable(world, pos)) {
+                minedBlocksCount++;
+                if (!announcedFirstBreak && player != null) {
+                    announcedFirstBreak = true;
+                    player.sendMessage(Text.literal("§a[DiamentBot v" + MOD_VERSION + "] §fPierwszy blok wykopany i potwierdzony przez serwer! (" + getModeDisplay() + ")"), false);
+                }
+                it.remove();
+            } else if (currentTick - sentAt >= SERVER_CONFIRM_TIMEOUT_TICKS) {
+                // Serwer nie potwierdził rozbicia — pomiń blok na 30s żeby nie utknąć w pętli!
+                skipBlockTemporarily(pos);
+                it.remove();
+            }
+        }
+    }
+
+    private static void startBot(MinecraftClient client, ClientPlayerEntity player) {
         tunnelOrigin = player.getBlockPos();
         tunnelDir = player.getHorizontalFacing();
         tunnelRight = tunnelDir.rotateYClockwise();
         tunnelStep = 1;
         minedBlocksCount = 0;
+        announcedFirstBreak = false;
         lockedTarget = null;
+        turboWalkTarget = null;
         targetAttemptTicks = 0;
-        timedDropUuid = null;
-        dropAttemptTicks = 0;
-        skippedTargets.clear();
-        skippedDrops.clear();
+        breakCooldown = 0;
+        skippedCooldowns.clear();
         packetProgress.clear();
         packetStartTicks.clear();
+        pendingVerifyBreaks.clear();
         diamondRunning = true;
 
-        player.sendMessage(Text.literal("§a[DiamentBot v" + MOD_VERSION + "] §fSTART tunelu 3x3! Kierunek: §b"
-                + tunnelDir.getName().toUpperCase() + " §f| Poziom Y: §b" + tunnelOrigin.getY()
-                + " §f| Tryb: §b" + DIAMOND_SPEED_MODE), false);
-        sendActionBar(client, "[v" + MOD_VERSION + "] START tunelu 3x3 (" + tunnelDir.getName().toUpperCase() + ")");
+        String areaTxt = hasValidArea() ? " §f| Obszar: §a" + getAreaSummary() : "";
+        player.sendMessage(Text.literal("§a[DiamentBot v" + MOD_VERSION + "] §fSTART: §e" + getModeDisplay()
+                + " §f| Tempo: §b" + String.format(Locale.US, "%.2f", mineSpeedFactor) + "x"
+                + areaTxt), false);
+        sendActionBar(client, "[v" + MOD_VERSION + "] START " + getModeDisplay());
     }
 
-    private void stopDiamondBot(MinecraftClient client, String message) {
+    private static void stopDiamondBot(MinecraftClient client, String message) {
         if (client.getNetworkHandler() != null && client.player != null && !packetProgress.isEmpty()) {
             for (BlockPos p : packetProgress.keySet()) {
-                Direction face = getBestHitFace(client.player, p);
+                Direction face = getBestHitFace(client.world, client.player, p);
                 client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
                         PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK, p, face));
             }
         }
         packetProgress.clear();
         packetStartTicks.clear();
-        skippedTargets.clear();
-        skippedDrops.clear();
+        pendingVerifyBreaks.clear();
+        skippedCooldowns.clear();
         lockedTarget = null;
+        turboWalkTarget = null;
         targetAttemptTicks = 0;
-        timedDropUuid = null;
-        dropAttemptTicks = 0;
+        breakCooldown = 0;
         diamondRunning = false;
+        if (client.interactionManager != null) {
+            client.interactionManager.cancelBlockBreaking();
+        }
         releaseAttackKey(client);
         resetMovementKeys(client);
         if (client.player != null) {
@@ -209,10 +771,11 @@ public class DiamentModClient implements ClientModInitializer {
     private boolean checkPlayerAutoLogout(MinecraftClient client, ClientPlayerEntity player, ClientWorld world) {
         for (AbstractClientPlayerEntity other : world.getPlayers()) {
             if (other == player || other.isSpectator()) continue;
+            String otherName = other.getName().getString();
+            if (isNickWhitelisted(otherName)) continue;
             double dist = player.distanceTo(other);
-            if (dist <= AUTO_LOGOUT_RADIUS) {
-                String otherName = other.getName().getString();
-                String reason = "AutoLog: gracz " + otherName + " (" + String.format("%.1f", dist) + " m)";
+            if (dist <= autoLogoutRadius) {
+                String reason = "AutoLog: gracz " + otherName + " (" + String.format(Locale.US, "%.1f", dist) + " m)";
                 stopDiamondBot(client, reason);
                 if (client.getNetworkHandler() != null && client.getNetworkHandler().getConnection() != null) {
                     client.getNetworkHandler().getConnection().disconnect(Text.literal(reason));
@@ -223,13 +786,13 @@ public class DiamentModClient implements ClientModInitializer {
         return false;
     }
 
-    private void tickTunnel(MinecraftClient client, ClientPlayerEntity player, ClientWorld world) {
+    private void tickBot(MinecraftClient client, ClientPlayerEntity player, ClientWorld world) {
         if (autoLogoutEnabled && checkPlayerAutoLogout(client, player, world)) {
             return;
         }
 
         if (STOP_ON_FULL_INVENTORY && !hasInventorySpace(player)) {
-            stopDiamondBot(client, "Pełne EQ! Wpisano /spawn i wyłączono bota. Wykopano: " + minedBlocksCount);
+            stopDiamondBot(client, "Pełne EQ! Wpisano /spawn i wyłączono bota. Wykopano (potw.): " + minedBlocksCount);
             if (client.getNetworkHandler() != null) {
                 client.getNetworkHandler().sendChatCommand("spawn");
             }
@@ -247,30 +810,137 @@ public class DiamentModClient implements ClientModInitializer {
             return;
         }
 
-        // Wykryj lawę w przekroju przed nami lub w podłodze przed nami
-        if (DIAMOND_AVOID_LAVA && hasLavaAhead(world, tunnelStep)) {
-            stopDiamondBot(client, "Wykryto LAWĘ w tunelu 3x3 — zatrzymano dla bezpieczeństwa!");
+        // Ochrona obszaru: jeśli gracz wyszedł poza zaznaczony obszar — natychmiast zawróć do środka!
+        if (hasValidArea() && !isPlayerInsideArea(player.getPos())) {
+            abortAllActiveBreaks(client, player);
+            walkStraightTo(client, player, getAreaCenter(), false);
+            if (player.age % 6 == 0) {
+                sendActionBar(client, "[v" + MOD_VERSION + "] Wracam do zaznaczonego obszaru!");
+            }
+            return;
+        }
+
+        if ("TURBO".equals(botMode)) {
+            tickTurboChaos(client, player, world);
+            return;
+        }
+
+        if ("RUDY".equals(botMode)) {
+            tickOreHunter(client, player, world);
+            return;
+        }
+
+        tickTunnel(client, player, world);
+    }
+
+    private void abortAllActiveBreaks(MinecraftClient client, ClientPlayerEntity player) {
+        if (client.getNetworkHandler() != null && !packetProgress.isEmpty()) {
+            for (BlockPos p : packetProgress.keySet()) {
+                client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
+                        PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK, p, getBestHitFace(client.world, player, p)));
+            }
+        }
+        packetProgress.clear();
+        packetStartTicks.clear();
+        lockedTarget = null;
+        targetAttemptTicks = 0;
+    }
+
+    // =========================================================================
+    //  TRYB 1: RUDY — kopie wszystkie rudy widoczne przy sobie (bez zbierania!)
+    // =========================================================================
+    private void tickOreHunter(MinecraftClient client, ClientPlayerEntity player, ClientWorld world) {
+        // Najpierw sprawdź rudę w zasięgu ręki (najpierw widoczne/odsłonięte!)
+        BlockPos reachableOre = findNearestOre(world, player, MINE_REACH);
+        if (reachableOre != null) {
+            if (avoidLava && isTouchingLava(world, reachableOre)) {
+                skipBlockTemporarily(reachableOre);
+                return;
+            }
+            // Jeśli ruda jest w zasięgu, ale zasłonięta ścianą — najpierw przekop blok przed nią
+            if (!hasExposedFace(world, reachableOre)) {
+                BlockPos blocker = findPathBlockerToward(world, player, reachableOre);
+                if (blocker != null && isPosInsideArea(blocker)) {
+                    mineSingleBlockHonest(client, player, world, blocker, "Przekop do rudy");
+                    return;
+                }
+            }
+            mineSingleBlockHonest(client, player, world, reachableOre, "RUDY");
+            return;
+        }
+
+        // Szukaj widocznej rudy w zasięgu skanowania (wewnątrz zaznaczonego obszaru)
+        BlockPos nearbyOre = findNearestOre(world, player, scanRadius);
+        if (nearbyOre == null) {
+            resetMovementKeys(client);
+            if (player.age % 12 == 0) {
+                sendActionBar(client, "[v" + MOD_VERSION + "] Brak rud w zasięgu " + scanRadius + "m | Wykopano: " + minedBlocksCount);
+            }
+            return;
+        }
+
+        if (avoidLava && isTouchingLava(world, nearbyOre)) {
+            skipBlockTemporarily(nearbyOre);
+            return;
+        }
+
+        // Jeśli między nami a rudą stoi blok na wysokości oczu/nóg — przekop go!
+        BlockPos blocker = findPathBlockerToward(world, player, nearbyOre);
+        if (blocker != null && isPosInsideArea(blocker)) {
+            if (avoidLava && isTouchingLava(world, blocker)) {
+                skipBlockTemporarily(nearbyOre);
+                return;
+            }
+            mineSingleBlockHonest(client, player, world, blocker, "Przekop do rudy");
+            return;
+        }
+
+        abortAllActiveBreaks(client, player);
+        Vec3d goal = Vec3d.ofCenter(nearbyOre);
+        if (hasValidArea() && !isPosInsideArea(nearbyOre)) {
+            resetMovementKeys(client);
+            return;
+        }
+        boolean needJump = nearbyOre.getY() > player.getBlockY();
+        walkStraightTo(client, player, goal, needJump);
+        if (player.age % 6 == 0) {
+            double d = player.getEyePos().distanceTo(goal);
+            sendActionBar(client, "[v" + MOD_VERSION + "] Idę do rudy (" + String.format(Locale.US, "%.1f", d) + "m) | Wykopano: " + minedBlocksCount);
+        }
+    }
+
+    // =========================================================================
+    //  TRYB 2: TUNEL WxH (plus opcjonalnie pobliskie rudy w zasięgu ręki!)
+    // =========================================================================
+    private void tickTunnel(MinecraftClient client, ClientPlayerEntity player, ClientWorld world) {
+        if (mineNearbyOres) {
+            BlockPos sideOre = findNearestOre(world, player, MINE_REACH);
+            if (sideOre != null && hasExposedFace(world, sideOre) && isPosInsideArea(sideOre) && !(avoidLava && isTouchingLava(world, sideOre))) {
+                mineSingleBlockHonest(client, player, world, sideOre, "Ruda obok");
+                return;
+            }
+        }
+
+        if (avoidLava && hasLavaAhead(world, tunnelStep)) {
+            stopDiamondBot(client, "Wykryto LAWĘ w tunelu " + getTunnelLabel() + " — zatrzymano!");
             return;
         }
 
         List<BlockPos> sliceBlocks = getSliceBlocksToBreak(world, tunnelStep);
 
         if (sliceBlocks.isEmpty()) {
-            // Przekrój 3x3 przed nami jest czysty — najpierw zbierz leżące itemy w tunelu, potem idź W do przodu
-            releaseAttackKey(client);
-            lockedTarget = null;
-            targetAttemptTicks = 0;
-
-            if (tryCollectTunnelDrop(client, player, world)) {
+            abortAllActiveBreaks(client, player);
+            Vec3d sliceCenter = getSliceFloorCenter(tunnelStep);
+            if (hasValidArea() && !isPlayerInsideArea(sliceCenter)) {
+                stopDiamondBot(client, "Osiągnięto krawędź zaznaczonego obszaru! Wykopano (potw.): " + minedBlocksCount);
                 return;
             }
-
-            Vec3d sliceCenter = getSliceFloorCenter(tunnelStep);
             double along = getAlongProgress(player.getPos());
             if (along < tunnelStep - 0.15) {
-                walkStraightTo(client, player, sliceCenter);
+                walkStraightTo(client, player, sliceCenter, false);
                 if (player.age % 6 == 0) {
-                    sendActionBar(client, "[v" + MOD_VERSION + "] Idę w tunelu 3x3 | W=ON | Krok: " + tunnelStep + " | Wykopano: " + minedBlocksCount);
+                    sendActionBar(client, "[v" + MOD_VERSION + "] " + getModeDisplay() + " | Krok: "
+                            + tunnelStep + " | Wykopano: " + minedBlocksCount);
                 }
                 return;
             }
@@ -279,180 +949,508 @@ public class DiamentModClient implements ClientModInitializer {
             tunnelStep++;
             if (tunnelStep % 5 == 0) {
                 player.sendMessage(Text.literal("§b[DiamentBot v" + MOD_VERSION + "] §fWykopano §b" + (tunnelStep - 1)
-                        + " §fkratek tunelu 3x3 (bloków: " + minedBlocksCount + ")"), false);
+                        + " §fkratek (" + getModeDisplay() + ", potwierdzone: " + minedBlocksCount + ")"), false);
             }
             return;
         }
 
-        if (DIAMOND_SPEED_MODE.equals("packet") || DIAMOND_SPEED_MODE.equals("turbo")) {
-            int maxParallel = DIAMOND_SPEED_MODE.equals("packet") ? DIAMOND_PARALLEL_LIMIT : 1;
-            tickSlicePackets(client, player, world, sliceBlocks, maxParallel);
+        // Wybierz pierwszy blok ze ściany, który nie czeka już na potwierdzenie rozbicia
+        BlockPos nextBlock = null;
+        for (BlockPos p : sliceBlocks) {
+            if (!pendingVerifyBreaks.containsKey(p)) {
+                nextBlock = p;
+                break;
+            }
+        }
+        if (nextBlock == null) {
+            resetMovementKeys(client);
             return;
         }
 
-        tickSliceHold(client, player, world, sliceBlocks);
+        mineSingleBlockHonest(client, player, world, nextBlock, getModeDisplay());
     }
 
-    private void tickSliceHold(MinecraftClient client, ClientPlayerEntity player, ClientWorld world, List<BlockPos> sliceBlocks) {
-        if (lockedTarget != null && (!isTunnelBreakable(world, lockedTarget) || !sliceBlocks.contains(lockedTarget))) {
-            if (!isTunnelBreakable(world, lockedTarget)) {
-                minedBlocksCount++;
+    // =========================================================================
+    //  TRYB 3: TURBO — kopie co popadnie bez żadnego schematu i bez ściemy!
+    // =========================================================================
+    private void tickTurboChaos(MinecraftClient client, ClientPlayerEntity player, ClientWorld world) {
+        if (client.getNetworkHandler() == null) return;
+
+        // Najpierw usuń z aktywnych bloki, które zniknęły / wyszły poza zasięg / wiszą ponad 5 sek!
+        Iterator<Map.Entry<BlockPos, Float>> it = packetProgress.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<BlockPos, Float> entry = it.next();
+            BlockPos p = entry.getKey();
+            int startTick = packetStartTicks.getOrDefault(p, currentTick);
+            if (!isTunnelBreakable(world, p) || pendingVerifyBreaks.containsKey(p)) {
+                packetStartTicks.remove(p);
+                it.remove();
+            } else if (!isPosInsideArea(p) || player.getEyePos().distanceTo(Vec3d.ofCenter(p)) > MINE_REACH + 0.25) {
+                client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
+                        PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK, p, getBestHitFace(world, player, p)));
+                packetStartTicks.remove(p);
+                it.remove();
+            } else if (currentTick - startTick >= TARGET_TIMEOUT_TICKS) {
+                client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
+                        PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK, p, getBestHitFace(world, player, p)));
+                skipBlockTemporarily(p);
+                packetStartTicks.remove(p);
+                it.remove();
+                sendActionBar(client, "[v" + MOD_VERSION + "] Pominięto blok po 5s — kopię następny!");
+            }
+        }
+
+        // Zbierz DOWOLNE odsłonięte bloki wokół gracza (bez żadnego schematu tunelu!)
+        if (packetProgress.size() < turboParallel) {
+            List<BlockPos> candidates = collectRandomBlocksInReach(world, player);
+            Collections.shuffle(candidates, RANDOM);
+            for (BlockPos pos : candidates) {
+                if (packetProgress.size() >= turboParallel) break;
+                if (packetProgress.containsKey(pos) || pendingVerifyBreaks.containsKey(pos)) continue;
+                if (avoidLava && isTouchingLava(world, pos)) {
+                    skipBlockTemporarily(pos);
+                    continue;
+                }
+                BlockState st = world.getBlockState(pos);
+                if (st.calcBlockBreakingDelta(player, world, pos) <= 0.0f) {
+                    skipBlockTemporarily(pos);
+                    continue;
+                }
+                Direction face = getBestHitFace(world, player, pos);
+                client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
+                        PlayerActionC2SPacket.Action.START_DESTROY_BLOCK, pos, face));
+                packetProgress.put(pos, 0.0f);
+                packetStartTicks.put(pos, currentTick);
+            }
+        }
+
+        // Jeśli w zasięgu ręki nie ma już żadnych bloków — podejdź do najbliższego wewnątrz obszaru
+        if (packetProgress.isEmpty()) {
+            if (turboWalkTarget == null
+                    || !isTunnelBreakable(world, turboWalkTarget)
+                    || !isPosInsideArea(turboWalkTarget)
+                    || isBlockSkipped(turboWalkTarget)) {
+                turboWalkTarget = findNearestMatchingBlock(world, player, scanRadius);
+            }
+            if (turboWalkTarget != null) {
+                Vec3d goal = Vec3d.ofCenter(turboWalkTarget);
+                boolean needJump = turboWalkTarget.getY() > player.getBlockY();
+                walkStraightTo(client, player, goal, needJump);
+                if (player.age % 6 == 0) {
+                    sendActionBar(client, "[v" + MOD_VERSION + "] TURBO szuka bloków | Wykopano: " + minedBlocksCount);
+                }
+            } else {
+                resetMovementKeys(client);
+                if (player.age % 12 == 0) {
+                    sendActionBar(client, "[v" + MOD_VERSION + "] TURBO: brak bloków w obszarze | Wykopano: " + minedBlocksCount);
+                }
+            }
+            return;
+        }
+
+        turboWalkTarget = null;
+        resetMovementKeys(client);
+
+        BlockPos lookTarget = packetProgress.keySet().iterator().next();
+        smoothLookAt(player, Vec3d.ofCenter(lookTarget), 55.0f, 45.0f);
+        if (player.age % 2 == 0) {
+            player.swingHand(Hand.MAIN_HAND);
+        }
+
+        List<BlockPos> sentStop = new ArrayList<>();
+        for (Map.Entry<BlockPos, Float> entry : new ArrayList<>(packetProgress.entrySet())) {
+            BlockPos pos = entry.getKey();
+            BlockState state = world.getBlockState(pos);
+            if (!isTunnelBreakable(world, pos)) {
+                sentStop.add(pos);
+                continue;
+            }
+            float delta = Math.max(0.0f, state.calcBlockBreakingDelta(player, world, pos)) * mineSpeedFactor;
+            if (delta <= 0.0f) {
+                client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
+                        PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK, pos, getBestHitFace(world, player, pos)));
+                skipBlockTemporarily(pos);
+                sentStop.add(pos);
+                continue;
+            }
+            float nextProg = entry.getValue() + delta;
+            if (nextProg >= 1.0f) {
+                // Celuj bezpośrednio w blok przed wysłaniem STOP_DESTROY_BLOCK (żeby serwer uznał rozbicie!)
+                smoothLookAt(player, Vec3d.ofCenter(pos), 180.0f, 180.0f);
+                Direction face = getBestHitFace(world, player, pos);
+                client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
+                        PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK, pos, face));
+                pendingVerifyBreaks.put(pos, currentTick);
+                sentStop.add(pos);
+            } else {
+                packetProgress.put(pos, nextProg);
+            }
+        }
+        for (BlockPos done : sentStop) {
+            packetProgress.remove(done);
+            packetStartTicks.remove(done);
+        }
+
+        if (player.age % 6 == 0) {
+            sendActionBar(client, "[v" + MOD_VERSION + "] TURBO (x" + turboParallel
+                    + ") | Wykopano (potw.): " + minedBlocksCount
+                    + (pendingVerifyBreaks.isEmpty() ? "" : " | Czeka: " + pendingVerifyBreaks.size()));
+        }
+    }
+
+    private void mineSingleBlockHonest(MinecraftClient client, ClientPlayerEntity player, ClientWorld world, BlockPos target, String label) {
+        if (client.getNetworkHandler() == null) return;
+
+        if (lockedTarget != null && (!lockedTarget.equals(target) || !isTunnelBreakable(world, lockedTarget))) {
+            if (packetProgress.containsKey(lockedTarget)) {
+                client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
+                        PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK, lockedTarget, getBestHitFace(world, player, lockedTarget)));
+                packetProgress.remove(lockedTarget);
+                packetStartTicks.remove(lockedTarget);
             }
             lockedTarget = null;
             targetAttemptTicks = 0;
-            releaseAttackKey(client);
+        }
+
+        if (breakCooldown > 0) {
+            breakCooldown--;
+            resetMovementKeys(client);
+            return;
+        }
+
+        if (pendingVerifyBreaks.containsKey(target) || isBlockSkipped(target)) {
+            resetMovementKeys(client);
+            return;
+        }
+
+        BlockState targetState = world.getBlockState(target);
+        if (targetState.calcBlockBreakingDelta(player, world, target) <= 0.0f) {
+            skipBlockTemporarily(target);
+            lockedTarget = null;
+            targetAttemptTicks = 0;
+            return;
         }
 
         if (lockedTarget == null) {
-            lockedTarget = sliceBlocks.get(0);
+            lockedTarget = target;
             targetAttemptTicks = 0;
         }
 
+        // Po 5 sekundach bez wykopania bloku — od razu pomiń i kop następny!
         targetAttemptTicks++;
         if (targetAttemptTicks >= TARGET_TIMEOUT_TICKS) {
-            skippedTargets.add(lockedTarget);
+            client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
+                    PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK, lockedTarget, getBestHitFace(world, player, lockedTarget)));
+            skipBlockTemporarily(lockedTarget);
+            packetProgress.remove(lockedTarget);
+            packetStartTicks.remove(lockedTarget);
             lockedTarget = null;
             targetAttemptTicks = 0;
-            releaseAttackKey(client);
-            sendActionBar(client, "[v" + MOD_VERSION + "] Pominięto blok po 15s!");
+            breakCooldown = Math.min(breakCooldownTicks, 2);
+            sendActionBar(client, "[v" + MOD_VERSION + "] Pominięto blok po 5s — kopię następny!");
             return;
         }
 
         Vec3d aimPoint = Vec3d.ofCenter(lockedTarget);
         double dist = player.getEyePos().distanceTo(aimPoint);
 
-        smoothLookAt(player, aimPoint, 55.0f, 45.0f);
+        smoothLookAt(player, aimPoint, 36.0f, 28.0f);
 
-        // Jeśli blok z przodu jest za daleko — podejdź bliżej klawiszem W
         if (dist > MINE_REACH) {
-            releaseAttackKey(client);
-            walkStraightTo(client, player, getSliceFloorCenter(tunnelStep));
+            if (packetProgress.containsKey(lockedTarget)) {
+                client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
+                        PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK, lockedTarget, getBestHitFace(world, player, lockedTarget)));
+                packetProgress.remove(lockedTarget);
+                packetStartTicks.remove(lockedTarget);
+            }
+            walkStraightTo(client, player, aimPoint, lockedTarget.getY() > player.getBlockY());
             if (player.age % 6 == 0) {
-                sendActionBar(client, "[v" + MOD_VERSION + "] Podchodzę do ściany 3x3 | W=ON | Krok: " + tunnelStep);
+                sendActionBar(client, "[v" + MOD_VERSION + "] Podchodzę (" + label + ") | Wykopano: " + minedBlocksCount);
             }
             return;
         }
 
         resetMovementKeys(client);
-        if (isAimedAt(player, aimPoint, 20.0f)) {
-            client.options.attackKey.setPressed(true);
+
+        if (!packetProgress.containsKey(lockedTarget) && !isAimedAt(player, aimPoint, 26.0f)) {
+            return;
+        }
+
+        Direction face = getBestHitFace(world, player, lockedTarget);
+        if (!packetProgress.containsKey(lockedTarget)) {
+            client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
+                    PlayerActionC2SPacket.Action.START_DESTROY_BLOCK, lockedTarget, face));
+            packetProgress.put(lockedTarget, 0.0f);
+            packetStartTicks.put(lockedTarget, currentTick);
+            player.swingHand(Hand.MAIN_HAND);
+            return;
+        }
+
+        if (player.age % 4 == 0) {
+            player.swingHand(Hand.MAIN_HAND);
+        }
+
+        float delta = Math.max(0.0f, targetState.calcBlockBreakingDelta(player, world, lockedTarget)) * mineSpeedFactor;
+        float nextProg = packetProgress.getOrDefault(lockedTarget, 0.0f) + delta;
+
+        if (nextProg >= 1.0f) {
+            smoothLookAt(player, aimPoint, 180.0f, 180.0f);
+            client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
+                    PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK, lockedTarget, face));
+            pendingVerifyBreaks.put(lockedTarget, currentTick);
+            packetProgress.remove(lockedTarget);
+            packetStartTicks.remove(lockedTarget);
+            breakCooldown = breakCooldownTicks;
+            lockedTarget = null;
+            targetAttemptTicks = 0;
         } else {
-            releaseAttackKey(client);
+            packetProgress.put(lockedTarget, nextProg);
         }
 
         if (player.age % 6 == 0) {
-            sendActionBar(client, "[v" + MOD_VERSION + "] Kopię tunel 3x3 (zostało w ścianie: "
-                    + sliceBlocks.size() + ") | Krok: " + tunnelStep + " | Wykopano: " + minedBlocksCount);
+            int pct = Math.min(100, Math.round(nextProg * 100.0f));
+            sendActionBar(client, "[v" + MOD_VERSION + "] " + label + " (" + pct + "%) | Wykopano (potw.): " + minedBlocksCount);
         }
     }
 
-    private void tickSlicePackets(MinecraftClient client, ClientPlayerEntity player, ClientWorld world, List<BlockPos> sliceBlocks, int maxParallel) {
-        if (client.getNetworkHandler() == null) return;
-        resetMovementKeys(client);
+    private List<BlockPos> collectRandomBlocksInReach(ClientWorld world, ClientPlayerEntity player) {
+        List<BlockPos> exposed = new ArrayList<>();
+        List<BlockPos> fallback = new ArrayList<>();
+        Vec3d eyes = player.getEyePos();
+        int px = player.getBlockX();
+        int py = player.getBlockY();
+        int pz = player.getBlockZ();
+        int r = (int) Math.ceil(MINE_REACH);
 
-        Iterator<Map.Entry<BlockPos, Float>> it = packetProgress.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<BlockPos, Float> entry = it.next();
-            BlockPos p = entry.getKey();
-            int startTick = packetStartTicks.getOrDefault(p, player.age);
-            if (!isTunnelBreakable(world, p)) {
-                minedBlocksCount++;
-                packetStartTicks.remove(p);
-                it.remove();
-            } else if (player.getEyePos().distanceTo(Vec3d.ofCenter(p)) > 4.6) {
-                Direction face = getBestHitFace(player, p);
-                client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
-                        PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK, p, face));
-                packetStartTicks.remove(p);
-                it.remove();
-            } else if (player.age - startTick >= TARGET_TIMEOUT_TICKS) {
-                Direction face = getBestHitFace(player, p);
-                client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
-                        PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK, p, face));
-                skippedTargets.add(p);
-                packetStartTicks.remove(p);
-                it.remove();
-            }
-        }
-
-        boolean anyOutOfReach = true;
-        for (BlockPos pos : sliceBlocks) {
-            double d = player.getEyePos().distanceTo(Vec3d.ofCenter(pos));
-            if (d <= 4.5) {
-                anyOutOfReach = false;
-                if (!packetProgress.containsKey(pos) && packetProgress.size() < maxParallel) {
-                    Direction face = getBestHitFace(player, pos);
-                    client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
-                            PlayerActionC2SPacket.Action.START_DESTROY_BLOCK, pos, face));
-                    packetProgress.put(pos, 0.0f);
-                    packetStartTicks.put(pos, player.age);
+        for (int dx = -r; dx <= r; dx++) {
+            for (int dy = 0; dy <= r; dy++) {
+                for (int dz = -r; dz <= r; dz++) {
+                    BlockPos pos = new BlockPos(px + dx, py + dy, pz + dz);
+                    if (isBlockSkipped(pos) || pendingVerifyBreaks.containsKey(pos)) continue;
+                    if (!isPosInsideArea(pos)) continue;
+                    if (eyes.distanceTo(Vec3d.ofCenter(pos)) > MINE_REACH) continue;
+                    BlockState state = world.getBlockState(pos);
+                    if (!isTunnelBreakable(world, pos)) continue;
+                    if (!matchesBlockFilter(state)) continue;
+                    if (hasExposedFace(world, pos)) {
+                        exposed.add(pos);
+                    } else {
+                        fallback.add(pos);
+                    }
                 }
             }
         }
-
-        if (packetProgress.isEmpty() && anyOutOfReach) {
-            walkStraightTo(client, player, getSliceFloorCenter(tunnelStep));
-            return;
-        }
-
-        if (!packetProgress.isEmpty()) {
-            BlockPos lookTarget = packetProgress.keySet().iterator().next();
-            smoothLookAt(player, Vec3d.ofCenter(lookTarget), 55.0f, 45.0f);
-            player.swingHand(Hand.MAIN_HAND);
-
-            List<BlockPos> finished = new ArrayList<>();
-            for (Map.Entry<BlockPos, Float> entry : new ArrayList<>(packetProgress.entrySet())) {
-                BlockPos pos = entry.getKey();
-                BlockState state = world.getBlockState(pos);
-                if (!isTunnelBreakable(world, pos)) {
-                    finished.add(pos);
-                    minedBlocksCount++;
-                    continue;
-                }
-                float delta = state.calcBlockBreakingDelta(player, world, pos);
-                float nextProg = entry.getValue() + delta;
-                if (nextProg >= 1.0f) {
-                    Direction face = getBestHitFace(player, pos);
-                    client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
-                            PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK, pos, face));
-                    finished.add(pos);
-                    minedBlocksCount++;
-                } else {
-                    packetProgress.put(pos, nextProg);
-                }
-            }
-            for (BlockPos done : finished) {
-                packetProgress.remove(done);
-                packetStartTicks.remove(done);
-            }
-            if (player.age % 6 == 0) {
-                sendActionBar(client, "[v" + MOD_VERSION + "] Tunel 3x3 (" + DIAMOND_SPEED_MODE.toUpperCase()
-                        + ") | Krok: " + tunnelStep + " | Wykopano: " + minedBlocksCount);
-            }
-        }
+        return !exposed.isEmpty() ? exposed : fallback;
     }
 
-    private List<BlockPos> getSliceBlocksToBreak(ClientWorld world, int step) {
-        List<BlockPos> list = new ArrayList<>(9);
+    private BlockPos findNearestMatchingBlock(ClientWorld world, ClientPlayerEntity player, int radius) {
+        Vec3d eyes = player.getEyePos();
+        int px = player.getBlockX();
+        int py = player.getBlockY();
+        int pz = player.getBlockZ();
+        BlockPos bestExposed = null;
+        double bestExposedDistSq = Double.MAX_VALUE;
+        BlockPos bestAny = null;
+        double bestAnyDistSq = Double.MAX_VALUE;
+        int r = Math.min(radius, 14);
+
+        for (int dx = -r; dx <= r; dx++) {
+            for (int dy = -2; dy <= 5; dy++) {
+                for (int dz = -r; dz <= r; dz++) {
+                    BlockPos pos = new BlockPos(px + dx, py + dy, pz + dz);
+                    if (isBlockSkipped(pos) || pendingVerifyBreaks.containsKey(pos)) continue;
+                    if (!isPosInsideArea(pos)) continue;
+                    BlockState state = world.getBlockState(pos);
+                    if (!isTunnelBreakable(world, pos)) continue;
+                    if (!matchesBlockFilter(state)) continue;
+                    if (avoidLava && isTouchingLava(world, pos)) continue;
+                    double dSq = eyes.squaredDistanceTo(Vec3d.ofCenter(pos));
+                    if (hasExposedFace(world, pos)) {
+                        if (dSq < bestExposedDistSq) {
+                            bestExposedDistSq = dSq;
+                            bestExposed = pos;
+                        }
+                    } else if (dSq < bestAnyDistSq) {
+                        bestAnyDistSq = dSq;
+                        bestAny = pos;
+                    }
+                }
+            }
+        }
+        return bestExposed != null ? bestExposed : bestAny;
+    }
+
+    private BlockPos findNearestOre(ClientWorld world, ClientPlayerEntity player, double maxRange) {
+        Vec3d eyes = player.getEyePos();
+        int px = player.getBlockX();
+        int py = player.getBlockY();
+        int pz = player.getBlockZ();
+        int r = (int) Math.ceil(maxRange);
+        double maxRangeSq = maxRange * maxRange;
+        BlockPos bestExposed = null;
+        double bestExposedDistSq = Double.MAX_VALUE;
+        BlockPos bestAny = null;
+        double bestAnyDistSq = Double.MAX_VALUE;
+
+        for (int dx = -r; dx <= r; dx++) {
+            for (int dy = -Math.min(r, 8); dy <= Math.min(r, 8); dy++) {
+                for (int dz = -r; dz <= r; dz++) {
+                    BlockPos pos = new BlockPos(px + dx, py + dy, pz + dz);
+                    if (isBlockSkipped(pos) || pendingVerifyBreaks.containsKey(pos)) continue;
+                    if (!isPosInsideArea(pos)) continue;
+                    double dSq = eyes.squaredDistanceTo(Vec3d.ofCenter(pos));
+                    if (dSq > maxRangeSq) continue;
+                    BlockState state = world.getBlockState(pos);
+                    if (!isTunnelBreakable(world, pos)) continue;
+                    if (!isOreBlock(state)) continue;
+                    if (!matchesBlockFilter(state)) continue;
+                    if (hasExposedFace(world, pos)) {
+                        if (dSq < bestExposedDistSq) {
+                            bestExposedDistSq = dSq;
+                            bestExposed = pos;
+                        }
+                    } else if (dSq < bestAnyDistSq) {
+                        bestAnyDistSq = dSq;
+                        bestAny = pos;
+                    }
+                }
+            }
+        }
+        return bestExposed != null ? bestExposed : bestAny;
+    }
+
+    private BlockPos findPathBlockerToward(ClientWorld world, ClientPlayerEntity player, BlockPos goal) {
+        Vec3d eyes = player.getEyePos();
+        Vec3d dir = Vec3d.ofCenter(goal).subtract(eyes);
+        double len = dir.length();
+        if (len < 0.5) return null;
+        Vec3d step = dir.multiply(1.0 / len);
+
+        for (double dist = 0.6; dist <= Math.min(MINE_REACH - 0.1, len); dist += 0.45) {
+            Vec3d sample = eyes.add(step.multiply(dist));
+            BlockPos eyeBlock = BlockPos.ofFloored(sample);
+            if (!eyeBlock.equals(goal) && isTunnelBreakable(world, eyeBlock) && !isBlockSkipped(eyeBlock) && !pendingVerifyBreaks.containsKey(eyeBlock)) {
+                return eyeBlock;
+            }
+            BlockPos footBlock = BlockPos.ofFloored(sample.x, player.getY() + 0.2, sample.z);
+            if (!footBlock.equals(goal) && isTunnelBreakable(world, footBlock) && !isBlockSkipped(footBlock) && !pendingVerifyBreaks.containsKey(footBlock)) {
+                return footBlock;
+            }
+        }
+        return null;
+    }
+
+    private static boolean hasExposedFace(ClientWorld world, BlockPos pos) {
+        for (Direction d : Direction.values()) {
+            BlockPos n = pos.offset(d);
+            BlockState ns = world.getBlockState(n);
+            if (ns.isAir() || ns.isReplaceable() || !ns.isOpaqueFullCube()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isOreBlock(BlockState state) {
+        String path = Registries.BLOCK.getId(state.getBlock()).getPath().toLowerCase(Locale.ROOT);
+        if (path.endsWith("_ore")) return true;
+        return path.equals("ancient_debris")
+                || path.equals("gilded_blackstone")
+                || path.equals("raw_iron_block")
+                || path.equals("raw_copper_block")
+                || path.equals("raw_gold_block");
+    }
+
+    private static boolean isTouchingLava(ClientWorld world, BlockPos pos) {
+        if (world.getBlockState(pos).isOf(Blocks.LAVA)) return true;
+        for (Direction d : Direction.values()) {
+            if (world.getBlockState(pos.offset(d)).isOf(Blocks.LAVA)) return true;
+        }
+        return false;
+    }
+
+    private static int[] getDyOrder(int height) {
+        int[] res = new int[height];
+        int idx = 0;
+        if (height >= 2) res[idx++] = 1;
+        if (height >= 1) res[idx++] = 0;
+        for (int dy = 2; dy < height; dy++) {
+            res[idx++] = dy;
+        }
+        return res;
+    }
+
+    private static int[] getSideOrder(int width) {
+        int[] res = new int[width];
+        int idx = 0;
+        res[idx++] = 0;
+        for (int offset = 1; idx < width; offset++) {
+            if (idx < width) res[idx++] = -offset;
+            if (idx < width) res[idx++] = offset;
+        }
+        return res;
+    }
+
+    private static List<BlockPos> getSliceBlocksToBreak(ClientWorld world, int step) {
+        List<BlockPos> list = new ArrayList<>(tunnelWidth * tunnelHeight);
         int fx = tunnelDir.getOffsetX();
         int fz = tunnelDir.getOffsetZ();
         int rx = tunnelRight.getOffsetX();
         int rz = tunnelRight.getOffsetZ();
 
-        for (int dy : SLICE_DY_ORDER) {
-            for (int side : SLICE_SIDE_ORDER) {
+        int[] dyOrder = getDyOrder(tunnelHeight);
+        int[] sideOrder = getSideOrder(tunnelWidth);
+
+        for (int dy : dyOrder) {
+            for (int side : sideOrder) {
                 BlockPos p = new BlockPos(
                         tunnelOrigin.getX() + fx * step + rx * side,
                         tunnelOrigin.getY() + dy,
                         tunnelOrigin.getZ() + fz * step + rz * side
                 );
-                if (skippedTargets.contains(p)) continue;
-                if (isTunnelBreakable(world, p)) {
+                if (isBlockSkipped(p)) continue;
+                if (!isPosInsideArea(p)) continue;
+                if (isTunnelBreakable(world, p) && matchesBlockFilter(world.getBlockState(p))) {
                     list.add(p);
                 }
             }
         }
         return list;
+    }
+
+    private static boolean matchesBlockFilter(BlockState state) {
+        if ("ALL".equals(blockFilterMode)) {
+            return true;
+        }
+        Identifier id = Registries.BLOCK.getId(state.getBlock());
+        String path = id.getPath().toLowerCase(Locale.ROOT);
+        boolean matched = false;
+        for (String pattern : blockFilterList) {
+            if (pattern.isEmpty()) continue;
+            if (pattern.startsWith("*") && pattern.endsWith("*") && pattern.length() > 2) {
+                if (path.contains(pattern.substring(1, pattern.length() - 1))) {
+                    matched = true;
+                    break;
+                }
+            } else if (pattern.startsWith("*")) {
+                if (path.endsWith(pattern.substring(1))) {
+                    matched = true;
+                    break;
+                }
+            } else if (pattern.endsWith("*")) {
+                if (path.startsWith(pattern.substring(0, pattern.length() - 1))) {
+                    matched = true;
+                    break;
+                }
+            } else if (path.equals(pattern)) {
+                matched = true;
+                break;
+            }
+        }
+        if ("ONLY".equals(blockFilterMode)) {
+            return matched;
+        }
+        return !matched;
     }
 
     private boolean hasLavaAhead(ClientWorld world, int step) {
@@ -461,11 +1459,9 @@ public class DiamentModClient implements ClientModInitializer {
         int rx = tunnelRight.getOffsetX();
         int rz = tunnelRight.getOffsetZ();
 
-        // Sprawdź sam przekrój 3x3, podłogę oraz sufit/boki tuż obok niego
-        for (int dy = -1; dy <= 3; dy++) {
-            for (int side = -2; side <= 2; side++) {
-                boolean isOuterCorner = (dy == -1 || dy == 3) && (side == -2 || side == 2);
-                if (isOuterCorner) continue;
+        int[] sideOrder = getSideOrder(tunnelWidth);
+        for (int dy = 0; dy < tunnelHeight; dy++) {
+            for (int side : sideOrder) {
                 BlockPos p = new BlockPos(
                         tunnelOrigin.getX() + fx * step + rx * side,
                         tunnelOrigin.getY() + dy,
@@ -476,13 +1472,19 @@ public class DiamentModClient implements ClientModInitializer {
                 }
             }
         }
-        return false;
+        BlockPos floorAhead = new BlockPos(
+                tunnelOrigin.getX() + fx * step,
+                tunnelOrigin.getY() - 1,
+                tunnelOrigin.getZ() + fz * step
+        );
+        return world.getBlockState(floorAhead).isOf(Blocks.LAVA);
     }
 
-    private boolean isTunnelBreakable(ClientWorld world, BlockPos pos) {
+    private static boolean isTunnelBreakable(ClientWorld world, BlockPos pos) {
         BlockState state = world.getBlockState(pos);
         if (state.isAir() || state.isOf(Blocks.BEDROCK)) return false;
         if (state.isOf(Blocks.LAVA) || state.isOf(Blocks.WATER)) return false;
+        if (state.getHardness(world, pos) < 0.0f) return false;
         return !state.getCollisionShape(world, pos).isEmpty() || !state.isReplaceable();
     }
 
@@ -500,65 +1502,7 @@ public class DiamentModClient implements ClientModInitializer {
         return dx * tunnelDir.getOffsetX() + dz * tunnelDir.getOffsetZ();
     }
 
-    private double getSideOffset(Vec3d pos) {
-        double dx = pos.x - (tunnelOrigin.getX() + 0.5);
-        double dz = pos.z - (tunnelOrigin.getZ() + 0.5);
-        return dx * tunnelRight.getOffsetX() + dz * tunnelRight.getOffsetZ();
-    }
-
-    private boolean tryCollectTunnelDrop(MinecraftClient client, ClientPlayerEntity player, ClientWorld world) {
-        if (!COLLECT_DROPS) return false;
-        skippedDrops.entrySet().removeIf(e -> player.age >= e.getValue());
-
-        Box searchBox = new Box(player.getBlockPos()).expand(3.5, 2.5, 3.5);
-        ItemEntity nearest = null;
-        double bestDist = Double.MAX_VALUE;
-        for (Entity entity : world.getOtherEntities(player, searchBox)) {
-            if (!(entity instanceof ItemEntity itemEntity)) continue;
-            if (skippedDrops.containsKey(itemEntity.getUuid())) continue;
-            Vec3d pos = itemEntity.getPos();
-            double along = getAlongProgress(pos);
-            double side = getSideOffset(pos);
-            // Zbieraj tylko itemy leżące WEWNĄTRZ wykopanego tunelu (żeby nie obijać się o ściany)
-            if (along < tunnelStep - 2.0 || along > tunnelStep + 0.4 || Math.abs(side) > 1.55) continue;
-            double d = player.squaredDistanceTo(itemEntity);
-            if (d < bestDist) {
-                bestDist = d;
-                nearest = itemEntity;
-            }
-        }
-
-        if (nearest == null) {
-            timedDropUuid = null;
-            dropAttemptTicks = 0;
-            return false;
-        }
-
-        UUID dropId = nearest.getUuid();
-        if (dropId.equals(timedDropUuid)) {
-            dropAttemptTicks++;
-            if (dropAttemptTicks >= DROP_TIMEOUT_TICKS) {
-                skippedDrops.put(dropId, player.age + DROP_SKIP_COOLDOWN_TICKS);
-                timedDropUuid = null;
-                dropAttemptTicks = 0;
-                return false;
-            }
-        } else {
-            timedDropUuid = dropId;
-            dropAttemptTicks = 0;
-        }
-
-        Vec3d dropPos = nearest.getPos();
-        double distXZ = Math.hypot(dropPos.x - player.getX(), dropPos.z - player.getZ());
-        if (distXZ <= 0.45) {
-            resetMovementKeys(client);
-        } else {
-            walkStraightTo(client, player, dropPos);
-        }
-        return true;
-    }
-
-    private void walkStraightTo(MinecraftClient client, ClientPlayerEntity player, Vec3d target) {
+    private void walkStraightTo(MinecraftClient client, ClientPlayerEntity player, Vec3d target, boolean jump) {
         Vec3d eyes = player.getEyePos();
         double dx = target.x - eyes.x;
         double dz = target.z - eyes.z;
@@ -572,7 +1516,7 @@ public class DiamentModClient implements ClientModInitializer {
         float remainingYaw = Math.abs(MathHelper.wrapDegrees(desiredYaw - player.getYaw()));
         if (remainingYaw <= 60.0f) {
             client.options.forwardKey.setPressed(true);
-            client.options.jumpKey.setPressed(false);
+            client.options.jumpKey.setPressed(jump);
             client.options.sprintKey.setPressed(false);
         } else {
             resetMovementKeys(client);
@@ -658,22 +1602,40 @@ public class DiamentModClient implements ClientModInitializer {
         return 99;
     }
 
-    private void releaseAttackKey(MinecraftClient client) {
+    private static void releaseAttackKey(MinecraftClient client) {
         client.options.attackKey.setPressed(false);
     }
 
-    private void resetMovementKeys(MinecraftClient client) {
+    private static void resetMovementKeys(MinecraftClient client) {
         client.options.forwardKey.setPressed(false);
         client.options.jumpKey.setPressed(false);
         client.options.sprintKey.setPressed(false);
     }
 
-    private Direction getBestHitFace(ClientPlayerEntity player, BlockPos pos) {
+    private static Direction getBestHitFace(ClientWorld world, ClientPlayerEntity player, BlockPos pos) {
         Vec3d eyes = player.getEyePos();
         Vec3d center = Vec3d.ofCenter(pos);
         double dx = eyes.x - center.x;
         double dy = eyes.y - center.y;
         double dz = eyes.z - center.z;
+
+        // Najpierw preferuj odsłoniętą ściankę zwróconą w stronę gracza (żeby serwer uznał uderzenie!)
+        Direction bestDir = null;
+        double bestDot = -Double.MAX_VALUE;
+        if (world != null) {
+            for (Direction d : Direction.values()) {
+                BlockPos n = pos.offset(d);
+                BlockState ns = world.getBlockState(n);
+                if (ns.isOpaqueFullCube()) continue;
+                double dot = dx * d.getOffsetX() + dy * d.getOffsetY() + dz * d.getOffsetZ();
+                if (dot > bestDot) {
+                    bestDot = dot;
+                    bestDir = d;
+                }
+            }
+        }
+        if (bestDir != null) return bestDir;
+
         double adx = Math.abs(dx);
         double ady = Math.abs(dy);
         double adz = Math.abs(dz);
@@ -718,9 +1680,532 @@ public class DiamentModClient implements ClientModInitializer {
         return deltaYaw <= maxAngleDeg && deltaPitch <= maxAngleDeg;
     }
 
-    private void sendActionBar(MinecraftClient client, String message) {
+    private static void sendActionBar(MinecraftClient client, String message) {
         if (client.player != null) {
             client.player.sendMessage(Text.literal(message), true);
+        }
+    }
+
+    // =========================================================================
+    //  GUI W GRZE — DiamentConfigScreen (4 zakładki: Główne / Obszar / Bloki&Nicki / Bindy)
+    // =========================================================================
+    private static class DiamentConfigScreen extends Screen {
+        private static final int PANEL_W = 356;
+        private static final int PANEL_H = 236;
+
+        private final Screen parent;
+        private int activeTab = 0; // 0=Główne, 1=Obszar, 2=Bloki&Nicki, 3=Bindy
+        private int listeningBind = -1;
+        private int blockPage = 0;
+        private int nickPage = 0;
+
+        private TextFieldWidget blockField;
+        private TextFieldWidget nickField;
+        private String pendingBlockText = "";
+        private String pendingNickText = "";
+
+        protected DiamentConfigScreen(Screen parent) {
+            super(Text.literal("DiamentBot v" + MOD_VERSION));
+            this.parent = parent;
+        }
+
+        private int panelX() {
+            return (this.width - PANEL_W) / 2;
+        }
+
+        private int panelY() {
+            return Math.max(6, (this.height - PANEL_H) / 2);
+        }
+
+        @Override
+        protected void init() {
+            rebuildUi();
+        }
+
+        private void rebuildUi() {
+            if (blockField != null) pendingBlockText = blockField.getText();
+            if (nickField != null) pendingNickText = nickField.getText();
+            blockField = null;
+            nickField = null;
+            this.clearChildren();
+
+            int px = panelX();
+            int py = panelY();
+
+            // 4 Zakładki
+            int tabW = 81;
+            int tabY = py + 24;
+            this.addDrawableChild(ButtonWidget.builder(Text.literal(activeTab == 0 ? "§aGłówne" : "Główne"), b -> {
+                listeningBind = -1; activeTab = 0; rebuildUi();
+            }).dimensions(px + 10, tabY, tabW, 18).build());
+            this.addDrawableChild(ButtonWidget.builder(Text.literal(activeTab == 1 ? "§aObszar" : "Obszar"), b -> {
+                listeningBind = -1; activeTab = 1; rebuildUi();
+            }).dimensions(px + 95, tabY, tabW, 18).build());
+            this.addDrawableChild(ButtonWidget.builder(Text.literal(activeTab == 2 ? "§aBloki/Nicki" : "Bloki/Nicki"), b -> {
+                listeningBind = -1; activeTab = 2; rebuildUi();
+            }).dimensions(px + 180, tabY, tabW, 18).build());
+            this.addDrawableChild(ButtonWidget.builder(Text.literal(activeTab == 3 ? "§aBindy" : "Bindy"), b -> {
+                listeningBind = -1; activeTab = 3; rebuildUi();
+            }).dimensions(px + 265, tabY, tabW, 18).build());
+
+            if (activeTab == 0) {
+                buildMainTab(px, py + 48);
+            } else if (activeTab == 1) {
+                buildAreaTab(px, py + 48);
+            } else if (activeTab == 2) {
+                buildFiltersTab(px, py + 48);
+            } else {
+                buildBindsTab(px, py + 48);
+            }
+
+            // Dolny pasek przycisków
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("Zapisz"), b -> {
+                saveConfig();
+                if (this.client != null && this.client.player != null) {
+                    this.client.player.sendMessage(Text.literal("§a[DiamentBot] §fZapisano ustawienia!"), false);
+                }
+            }).dimensions(px + 10, py + PANEL_H - 26, 100, 19).build());
+
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("Zamknij"), b -> close())
+                    .dimensions(px + PANEL_W - 110, py + PANEL_H - 26, 100, 19).build());
+        }
+
+        private void buildMainTab(int px, int y0) {
+            int leftX = px + 10;
+            int rightX = px + 182;
+
+            // Wiersz 1: Start/Stop oraz Tryb (RUDY / TUNEL / TURBO)
+            this.addDrawableChild(ButtonWidget.builder(
+                    Text.literal(diamondRunning ? "§cZATRZYMAJ BOTA" : "§aURUCHOM BOTA"),
+                    b -> {
+                        if (this.client != null && this.client.player != null) {
+                            if (diamondRunning) {
+                                stopDiamondBot(this.client, getModeDisplay() + " ZATRZYMANY (GUI). Wykopano (potw.): " + minedBlocksCount);
+                            } else {
+                                startBot(this.client, this.client.player);
+                            }
+                        }
+                        rebuildUi();
+                    }).dimensions(leftX, y0, 164, 20).build());
+
+            this.addDrawableChild(ButtonWidget.builder(
+                    Text.literal("Tryb: §e" + botMode),
+                    b -> {
+                        cycleBotMode();
+                        rebuildUi();
+                    }).dimensions(rightX, y0, 164, 20).build());
+
+            // Wiersz 2: Wymiary tunelu (Szer x Wys)
+            int y2 = y0 + 25;
+            addMiniStepper(leftX, y2, 164, "Tunel szer.: " + tunnelWidth,
+                    () -> { tunnelWidth = Math.max(1, tunnelWidth - 1); saveConfig(); rebuildUi(); },
+                    () -> { tunnelWidth = Math.min(5, tunnelWidth + 1); saveConfig(); rebuildUi(); });
+            addMiniStepper(rightX, y2, 164, "Tunel wys.: " + tunnelHeight,
+                    () -> { tunnelHeight = Math.max(2, tunnelHeight - 1); saveConfig(); rebuildUi(); },
+                    () -> { tunnelHeight = Math.min(5, tunnelHeight + 1); saveConfig(); rebuildUi(); });
+
+            // Wiersz 3: Tempo kopania oraz Przerwa
+            int y3 = y2 + 23;
+            addMiniStepper(leftX, y3, 164, "Tempo: " + String.format(Locale.US, "%.2f", mineSpeedFactor) + "x",
+                    () -> { mineSpeedFactor = Math.max(0.30f, Math.round((mineSpeedFactor - 0.10f) * 100f) / 100f); saveConfig(); rebuildUi(); },
+                    () -> { mineSpeedFactor = Math.min(2.00f, Math.round((mineSpeedFactor + 0.10f) * 100f) / 100f); saveConfig(); rebuildUi(); });
+            addMiniStepper(rightX, y3, 164, "Przerwa: " + breakCooldownTicks + "t",
+                    () -> { breakCooldownTicks = Math.max(0, breakCooldownTicks - 1); saveConfig(); rebuildUi(); },
+                    () -> { breakCooldownTicks = Math.min(20, breakCooldownTicks + 1); saveConfig(); rebuildUi(); });
+
+            // Wiersz 4: Turbo równolegle oraz Zasięg skanowania rud/bloków
+            int y4 = y3 + 23;
+            addMiniStepper(leftX, y4, 164, "Turbo naraz: " + turboParallel,
+                    () -> { turboParallel = Math.max(1, turboParallel - 1); saveConfig(); rebuildUi(); },
+                    () -> { turboParallel = Math.min(6, turboParallel + 1); saveConfig(); rebuildUi(); });
+            addMiniStepper(rightX, y4, 164, "Zasięg: " + scanRadius + "m",
+                    () -> { scanRadius = Math.max(4, scanRadius - 1); saveConfig(); rebuildUi(); },
+                    () -> { scanRadius = Math.min(24, scanRadius + 1); saveConfig(); rebuildUi(); });
+
+            // Wiersz 5: AutoLog ON/OFF oraz Dystans AutoLog
+            int y5 = y4 + 23;
+            this.addDrawableChild(ButtonWidget.builder(
+                    Text.literal("AutoLog: " + (autoLogoutEnabled ? "§aWŁ." : "§cWYŁ.")),
+                    b -> {
+                        autoLogoutEnabled = !autoLogoutEnabled;
+                        saveConfig();
+                        rebuildUi();
+                    }).dimensions(leftX, y5, 164, 19).build());
+            addMiniStepper(rightX, y5, 164, "AutoLog: ≤" + (int) autoLogoutRadius + "m",
+                    () -> { autoLogoutRadius = Math.max(3.0, autoLogoutRadius - 1.0); saveConfig(); rebuildUi(); },
+                    () -> { autoLogoutRadius = Math.min(50.0, autoLogoutRadius + 1.0); saveConfig(); rebuildUi(); });
+
+            // Wiersz 6: Stop przed lawą oraz Rudy w tunelu
+            int y6 = y5 + 23;
+            this.addDrawableChild(ButtonWidget.builder(
+                    Text.literal("Stop lawa: " + (avoidLava ? "§aTAK" : "§cNIE")),
+                    b -> {
+                        avoidLava = !avoidLava;
+                        saveConfig();
+                        rebuildUi();
+                    }).dimensions(leftX, y6, 164, 19).build());
+            this.addDrawableChild(ButtonWidget.builder(
+                    Text.literal("Rudy obok (tunel): " + (mineNearbyOres ? "§aTAK" : "§cNIE")),
+                    b -> {
+                        mineNearbyOres = !mineNearbyOres;
+                        saveConfig();
+                        rebuildUi();
+                    }).dimensions(rightX, y6, 164, 19).build());
+        }
+
+        private void buildAreaTab(int px, int y0) {
+            int x = px + 10;
+
+            this.addDrawableChild(ButtonWidget.builder(
+                    Text.literal("Ograniczenie obszaru: " + (areaEnabled ? "§aWŁ." : "§cWYŁ.")),
+                    b -> {
+                        areaEnabled = !areaEnabled;
+                        saveConfig();
+                        rebuildUi();
+                    }).dimensions(x, y0, 210, 20).build());
+
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("Wyczyść"), b -> {
+                areaPos1 = null;
+                areaPos2 = null;
+                areaEnabled = false;
+                saveConfig();
+                rebuildUi();
+            }).dimensions(x + 216, y0, 120, 20).build());
+
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("Ustaw Pos1 tutaj"), b -> {
+                if (this.client != null && this.client.player != null) {
+                    setAreaCorner(this.client.player, true);
+                }
+                rebuildUi();
+            }).dimensions(x, y0 + 28, 164, 20).build());
+
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("Ustaw Pos2 tutaj"), b -> {
+                if (this.client != null && this.client.player != null) {
+                    setAreaCorner(this.client.player, false);
+                }
+                rebuildUi();
+            }).dimensions(x + 172, y0 + 28, 164, 20).build());
+
+            // Szybkie obszary wokół gracza
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("Obszar 21×21 tutaj"), b -> {
+                if (this.client != null && this.client.player != null) {
+                    BlockPos p = this.client.player.getBlockPos();
+                    areaPos1 = p.add(-10, -10, -10);
+                    areaPos2 = p.add(10, 10, 10);
+                    areaEnabled = true;
+                    saveConfig();
+                }
+                rebuildUi();
+            }).dimensions(x, y0 + 56, 164, 20).build());
+
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("Obszar 51×51 tutaj"), b -> {
+                if (this.client != null && this.client.player != null) {
+                    BlockPos p = this.client.player.getBlockPos();
+                    areaPos1 = p.add(-25, -16, -25);
+                    areaPos2 = p.add(25, 16, 25);
+                    areaEnabled = true;
+                    saveConfig();
+                }
+                rebuildUi();
+            }).dimensions(x + 172, y0 + 56, 164, 20).build());
+        }
+
+        private void addMiniStepper(int x, int y, int totalW, String label, Runnable onMinus, Runnable onPlus) {
+            int btnW = 22;
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("-"), b -> onMinus.run())
+                    .dimensions(x, y, btnW, 19).build());
+            ButtonWidget mid = ButtonWidget.builder(Text.literal(label), b -> {})
+                    .dimensions(x + btnW + 2, y, totalW - btnW * 2 - 4, 19).build();
+            mid.active = false;
+            this.addDrawableChild(mid);
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("+"), b -> onPlus.run())
+                    .dimensions(x + totalW - btnW, y, btnW, 19).build());
+        }
+
+        private void buildFiltersTab(int px, int y0) {
+            int x = px + 10;
+
+            String filterTxt = switch (blockFilterMode) {
+                case "ONLY" -> "§bTylko z listy";
+                case "EXCLUDE" -> "§eOprócz listy";
+                default -> "§aWszystkie bloki";
+            };
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("Bloki: " + filterTxt), b -> {
+                blockFilterMode = switch (blockFilterMode) {
+                    case "ALL" -> "ONLY";
+                    case "ONLY" -> "EXCLUDE";
+                    default -> "ALL";
+                };
+                saveConfig();
+                rebuildUi();
+            }).dimensions(x, y0, 152, 18).build());
+
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("Kamienie"), b -> {
+                String[] stones = {"stone", "deepslate", "cobblestone", "andesite", "diorite", "granite", "tuff"};
+                for (String s : stones) {
+                    if (!blockFilterList.contains(s)) blockFilterList.add(s);
+                }
+                if ("ALL".equals(blockFilterMode)) blockFilterMode = "ONLY";
+                saveConfig();
+                rebuildUi();
+            }).dimensions(x + 158, y0, 66, 18).build());
+
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("Rudy*"), b -> {
+                if (!blockFilterList.contains("*_ore")) blockFilterList.add("*_ore");
+                if ("ALL".equals(blockFilterMode)) blockFilterMode = "ONLY";
+                saveConfig();
+                rebuildUi();
+            }).dimensions(x + 228, y0, 50, 18).build());
+
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("Czyść"), b -> {
+                blockFilterList.clear();
+                blockPage = 0;
+                saveConfig();
+                rebuildUi();
+            }).dimensions(x + 282, y0, 54, 18).build());
+
+            blockField = new TextFieldWidget(this.textRenderer, x, y0 + 22, 260, 17, Text.literal("Blok"));
+            blockField.setMaxLength(48);
+            blockField.setText(pendingBlockText);
+            this.addDrawableChild(blockField);
+
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("Dodaj"), b -> {
+                String norm = normalizeBlockName(blockField.getText());
+                if (!norm.isEmpty() && !blockFilterList.contains(norm)) {
+                    blockFilterList.add(norm);
+                    if ("ALL".equals(blockFilterMode)) blockFilterMode = "ONLY";
+                    saveConfig();
+                }
+                pendingBlockText = "";
+                blockField.setText("");
+                rebuildUi();
+            }).dimensions(x + 266, y0 + 21, 70, 19).build());
+
+            renderPagedChips(x, y0 + 44, blockFilterList, blockPage, true);
+
+            int ny = y0 + 78;
+            nickField = new TextFieldWidget(this.textRenderer, x, ny + 14, 260, 17, Text.literal("Nick"));
+            nickField.setMaxLength(16);
+            nickField.setText(pendingNickText);
+            this.addDrawableChild(nickField);
+
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("Dodaj"), b -> {
+                String nick = nickField.getText().trim();
+                if (!nick.isEmpty() && !containsIgnoreCase(logoutWhitelist, nick)) {
+                    logoutWhitelist.add(nick);
+                    saveConfig();
+                }
+                pendingNickText = "";
+                nickField.setText("");
+                rebuildUi();
+            }).dimensions(x + 266, ny + 13, 70, 19).build());
+
+            renderPagedChips(x, ny + 36, logoutWhitelist, nickPage, false);
+        }
+
+        private void renderPagedChips(int x, int y, List<String> items, int page, boolean isBlock) {
+            int perPage = 3;
+            int totalPages = Math.max(1, (items.size() + perPage - 1) / perPage);
+            int curPage = MathHelper.clamp(page, 0, totalPages - 1);
+            if (isBlock) blockPage = curPage;
+            else nickPage = curPage;
+
+            if (items.isEmpty()) {
+                ButtonWidget empty = ButtonWidget.builder(
+                        Text.literal(isBlock ? "§7(lista bloków pusta)" : "§7(brak ignorowanych nicków)"), b -> {})
+                        .dimensions(x, y, 286, 17).build();
+                empty.active = false;
+                this.addDrawableChild(empty);
+            } else {
+                int start = curPage * perPage;
+                int chipW = 92;
+                for (int i = 0; i < perPage && start + i < items.size(); i++) {
+                    final String val = items.get(start + i);
+                    String shortVal = val.length() > 11 ? val.substring(0, 10) + ".." : val;
+                    this.addDrawableChild(ButtonWidget.builder(Text.literal(shortVal + " §c×"), b -> {
+                        if (isBlock) {
+                            blockFilterList.remove(val);
+                        } else {
+                            logoutWhitelist.removeIf(s -> s.equalsIgnoreCase(val));
+                        }
+                        saveConfig();
+                        rebuildUi();
+                    }).dimensions(x + i * (chipW + 4), y, chipW, 17).build());
+                }
+            }
+
+            ButtonWidget prev = ButtonWidget.builder(Text.literal("<"), b -> {
+                if (isBlock) blockPage = Math.max(0, blockPage - 1);
+                else nickPage = Math.max(0, nickPage - 1);
+                rebuildUi();
+            }).dimensions(x + 292, y, 20, 17).build();
+            prev.active = curPage > 0;
+            this.addDrawableChild(prev);
+
+            ButtonWidget next = ButtonWidget.builder(Text.literal(">"), b -> {
+                if (isBlock) blockPage = Math.min(totalPages - 1, blockPage + 1);
+                else nickPage = Math.min(totalPages - 1, nickPage + 1);
+                rebuildUi();
+            }).dimensions(x + 316, y, 20, 17).build();
+            next.active = curPage < totalPages - 1;
+            this.addDrawableChild(next);
+        }
+
+        private void buildBindsTab(int px, int y0) {
+            int x = px + 10;
+            addBindRow(x, y0 + 18, 0, "Start / Stop kopania", GLFW.GLFW_KEY_H);
+            addBindRow(x, y0 + 50, 1, "Otwórz GUI DiamentBot", GLFW.GLFW_KEY_O);
+            addBindRow(x, y0 + 82, 2, "Zmień tryb (RUDY/TUNEL/TURBO)", GLFW.GLFW_KEY_M);
+
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("Przywróć domyślne (H / O / M)"), b -> {
+                listeningBind = -1;
+                diamondToggleKey.setBoundKey(InputUtil.Type.KEYSYM.createFromCode(GLFW.GLFW_KEY_H));
+                openGuiKey.setBoundKey(InputUtil.Type.KEYSYM.createFromCode(GLFW.GLFW_KEY_O));
+                toggleModeKey.setBoundKey(InputUtil.Type.KEYSYM.createFromCode(GLFW.GLFW_KEY_M));
+                KeyBinding.updateKeysByCode();
+                if (this.client != null && this.client.options != null) {
+                    this.client.options.write();
+                }
+                rebuildUi();
+            }).dimensions(x, y0 + 118, 336, 20).build());
+        }
+
+        private void addBindRow(int x, int y, int bindIdx, String label, int defaultGlfwKey) {
+            KeyBinding binding = getBindingByIndex(bindIdx);
+            String keyLabel = binding != null ? binding.getBoundKeyLocalizedText().getString() : "?";
+            String btnText = (listeningBind == bindIdx)
+                    ? "§e> Naciśnij klawisz <"
+                    : "Bind: §b" + keyLabel;
+
+            this.addDrawableChild(ButtonWidget.builder(Text.literal(btnText), b -> onBindButtonClicked(bindIdx))
+                    .dimensions(x + 158, y, 128, 20).build());
+
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("Reset"), b -> {
+                listeningBind = -1;
+                if (binding != null) {
+                    binding.setBoundKey(InputUtil.Type.KEYSYM.createFromCode(defaultGlfwKey));
+                    KeyBinding.updateKeysByCode();
+                    if (this.client != null && this.client.options != null) {
+                        this.client.options.write();
+                    }
+                }
+                rebuildUi();
+            }).dimensions(x + 290, y, 46, 20).build());
+        }
+
+        private KeyBinding getBindingByIndex(int bindIdx) {
+            return switch (bindIdx) {
+                case 0 -> diamondToggleKey;
+                case 1 -> openGuiKey;
+                case 2 -> toggleModeKey;
+                default -> null;
+            };
+        }
+
+        private void onBindButtonClicked(int bindIdx) {
+            listeningBind = (listeningBind == bindIdx) ? -1 : bindIdx;
+            rebuildUi();
+        }
+
+        @Override
+        public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+            if (listeningBind != -1) {
+                if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
+                    listeningBind = -1;
+                    rebuildUi();
+                    return true;
+                }
+                KeyBinding target = getBindingByIndex(listeningBind);
+                if (target != null) {
+                    if (keyCode == GLFW.GLFW_KEY_DELETE || keyCode == GLFW.GLFW_KEY_BACKSPACE) {
+                        target.setBoundKey(InputUtil.UNKNOWN_KEY);
+                    } else {
+                        target.setBoundKey(InputUtil.Type.KEYSYM.createFromCode(keyCode));
+                    }
+                    KeyBinding.updateKeysByCode();
+                    if (this.client != null && this.client.options != null) {
+                        this.client.options.write();
+                    }
+                }
+                listeningBind = -1;
+                rebuildUi();
+                return true;
+            }
+            return super.keyPressed(keyCode, scanCode, modifiers);
+        }
+
+        private void drawPanelBg(DrawContext context) {
+            int px = panelX();
+            int py = panelY();
+            context.fill(px, py, px + PANEL_W, py + PANEL_H, 0xDF101613);
+            context.fill(px, py, px + PANEL_W, py + 2, 0xFF3E9B63);
+            context.fill(px, py + PANEL_H - 1, px + PANEL_W, py + PANEL_H, 0xFF28382E);
+        }
+
+        @Override
+        public void renderBackground(DrawContext context, int mouseX, int mouseY, float delta) {
+            super.renderBackground(context, mouseX, mouseY, delta);
+            drawPanelBg(context);
+        }
+
+        @Override
+        public void render(DrawContext context, int mouseX, int mouseY, float delta) {
+            super.render(context, mouseX, mouseY, delta);
+            int px = panelX();
+            int py = panelY();
+
+            String status = diamondRunning ? "§a[WŁ.]" : "§c[WYŁ.]";
+            context.drawCenteredTextWithShadow(this.textRenderer,
+                    Text.literal("§lDiamentBot v" + MOD_VERSION + " §r— " + getModeDisplay() + " " + status),
+                    px + PANEL_W / 2, py + 9, 0xFFFFFFFF);
+
+            if (activeTab == 0) {
+                context.drawCenteredTextWithShadow(this.textRenderer,
+                        Text.literal("§7Wykopano (potwierdzone): §a" + minedBlocksCount
+                                + " §7| Zbieranie dropów: §cWYŁ."),
+                        px + PANEL_W / 2, py + 48 + 144, 0xFF9AA89F);
+            } else if (activeTab == 1) {
+                int y0 = py + 48;
+                context.drawTextWithShadow(this.textRenderer,
+                        Text.literal("§fPos1: §b" + (areaPos1 != null ? formatBlockPos(areaPos1) : "(nie ustawiono)")),
+                        px + 12, y0 + 88, 0xFFEDF1EE);
+                context.drawTextWithShadow(this.textRenderer,
+                        Text.literal("§fPos2: §b" + (areaPos2 != null ? formatBlockPos(areaPos2) : "(nie ustawiono)")),
+                        px + 12, y0 + 102, 0xFFEDF1EE);
+                context.drawTextWithShadow(this.textRenderer,
+                        Text.literal("§fRozmiar: §a" + getAreaSummary() + (hasValidArea() ? " §7(bot nie wyjdzie poza strefę)" : "")),
+                        px + 12, y0 + 118, 0xFFCBD5CE);
+                context.drawTextWithShadow(this.textRenderer,
+                        Text.literal("§8Komendy: /dpos1, /dpos2, /diament area on|off|clear"),
+                        px + 12, y0 + 136, 0xFF9AA89F);
+            } else if (activeTab == 2) {
+                context.drawTextWithShadow(this.textRenderer,
+                        Text.literal("§7AutoLog — ignorowane nicki graczy (" + logoutWhitelist.size() + "):"),
+                        px + 10, py + 48 + 80, 0xFFCBD5CE);
+                context.drawTextWithShadow(this.textRenderer,
+                        Text.literal("§8Wpisz np. stone, deepslate, *_ore i kliknij Dodaj"),
+                        px + 10, py + 48 + 136, 0xFF9AA89F);
+            } else if (activeTab == 3) {
+                int y0 = py + 48;
+                context.drawTextWithShadow(this.textRenderer, Text.literal("Start / Stop kopania:"), px + 12, y0 + 24, 0xFFEDF1EE);
+                context.drawTextWithShadow(this.textRenderer, Text.literal("Otwórz GUI DiamentBot:"), px + 12, y0 + 56, 0xFFEDF1EE);
+                context.drawTextWithShadow(this.textRenderer, Text.literal("Zmień tryb kopania:"), px + 12, y0 + 88, 0xFFEDF1EE);
+                context.drawCenteredTextWithShadow(this.textRenderer, Text.literal("§7" + "Kliknij [Bind] i naciśnij klawisz (ESC anuluje, DEL czyści)."), px + PANEL_W / 2, y0 + 144, 0xFF9AA89F);
+            }
+        }
+
+        @Override
+        public boolean shouldPause() {
+            return false;
+        }
+
+        @Override
+        public void close() {
+            listeningBind = -1;
+            saveConfig();
+            if (this.client != null) {
+                this.client.setScreen(this.parent);
+            }
         }
     }
 }

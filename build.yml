@@ -90,6 +90,7 @@ jobs:
       - name: Sprawdź pliki przed kompilacją
         run: |
           ls -la src/main/java/pl/swierkbot/
+          grep -n "MOD_VERSION" src/main/java/pl/swierkbot/DiamentModClient.java || echo "UWAGA: brak MOD_VERSION — stary plik!"
           cat src/main/resources/fabric.mod.json
 
       - name: Zbuduj mod (.jar) dla Minecraft Java 1.21.8
@@ -98,7 +99,7 @@ jobs:
       - name: Udostępnij gotowy plik .jar do pobrania
         uses: actions/upload-artifact@v4
         with:
-          name: diamentbot-1.21.8-v1.4.0-jar
+          name: diamentbot-1.21.8-v1.9.1-jar
           path: |
             build/libs/*.jar
             !build/libs/*-sources.jar
