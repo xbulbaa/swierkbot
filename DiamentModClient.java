@@ -23,6 +23,8 @@ import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
@@ -35,8 +37,8 @@ import java.util.*;
 /**
  * DiamentBot — AFK kopanie wybranych surowców (bloki, bloki surowego metalu, rudy, łupek, nether) dla Minecraft Java 1.21.8
  *
- * Wybrane surowce: Diament, Szmaragd, Złoto, Żelazo, Miedź, Węgiel, Redstone, Lazuryt, Netheryt, Kwarc
- * Klawisz Start / Stop: F7
+ * Wybrane surowce: Diament
+ * Klawisz Start / Stop: H
  * Tryb kopania: hold (domyślnie "hold" = trzyma LPM bez spamu pakietów)
  * Auto-wylogowanie (gdy gracz w promieniu <= 15 m): WŁ.
  *
@@ -47,12 +49,12 @@ import java.util.*;
 public class DiamentModClient implements ClientModInitializer {
 
     private static final boolean DIAMOND_MINER_ENABLED = true;
-    private static final int DIAMOND_RADIUS = 4;
+    private static final int DIAMOND_RADIUS = 6;
     private static final boolean DIAMOND_AUTO_WALK = true;
     private static final boolean DIAMOND_AVOID_LAVA = true;
     private static final boolean DIAMOND_LOOP = true;
     private static final String DIAMOND_SPEED_MODE = "hold";
-    private static final int DIAMOND_PARALLEL_LIMIT = 4;
+    private static final int DIAMOND_PARALLEL_LIMIT = 8;
     private static final boolean DIAMOND_MINE_BLOCKS = true;
     private static final boolean DIAMOND_MINE_ORES = true;
     private static final boolean COLLECT_DROPS = true;
@@ -64,7 +66,11 @@ public class DiamentModClient implements ClientModInitializer {
     private static final int DROP_TIMEOUT_TICKS = 100; // 5 sekund na dojście do itemu
     private static final int DROP_SKIP_COOLDOWN_TICKS = 200; // 10 sekund przerwy dla nieosiągalnego itemu
     private static final int PICKUP_TIMEOUT_TICKS = 80; // 4 sekundy na podejście w miejsce wykopanego bloku
-    private static final String SELECTED_RESOURCES = "Diament, Szmaragd, Złoto, Żelazo, Miedź, Węgiel, Redstone, Lazuryt, Netheryt, Kwarc";
+    private static final double WALK_CLOSE_DIST_XZ = 1.65; // podchodź blisko rudy zamiast stać 4.4 kratki dalej
+    private static final double MINE_REACH = 4.35;
+    private static final int STUCK_DIG_TICKS = 10; // po 0.5 s przy ścianie zacznij przekopywać przeszkodę
+    private static final int STUCK_SKIP_TICKS = 90; // po 4.5 s bez ruchu zmień cel na osiągalną rudę
+    private static final String SELECTED_RESOURCES = "Diament";
 
     private static KeyBinding diamondToggleKey;
     private static boolean diamondRunning = false;
@@ -75,6 +81,8 @@ public class DiamentModClient implements ClientModInitializer {
     private static BlockPos lockedTarget = null;
     private static BlockPos timedTarget = null;
     private static int targetAttemptTicks = 0;
+    private static Vec3d lastWalkPos = null;
+    private static int walkStuckTicks = 0;
     private static UUID timedDropUuid = null;
     private static int dropAttemptTicks = 0;
     private static Vec3d pickupTargetPos = null;
@@ -90,13 +98,13 @@ public class DiamentModClient implements ClientModInitializer {
         diamondToggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.diamentbot.toggle",
                 InputUtil.Type.KEYSYM,
-                GLFW.GLFW_KEY_F7,
+                GLFW.GLFW_KEY_H,
                 "category.diamentbot"
         ));
 
         registerCommands();
         ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
-        System.out.println("[DiamentBot] Zaladowano poprawnie! Klawisz: F7 | Tryb: " + DIAMOND_SPEED_MODE);
+        System.out.println("[DiamentBot] Zaladowano poprawnie! Klawisz: H | Tryb: " + DIAMOND_SPEED_MODE);
     }
 
     private void registerCommands() {
@@ -138,7 +146,7 @@ public class DiamentModClient implements ClientModInitializer {
 
         if (!welcomed) {
             welcomed = true;
-            client.player.sendMessage(Text.literal("§b[DiamentBot] §fZaładowany! §bF7 §f= start/stop | §b/dlogout §f= auto-log (≤" + (int) AUTO_LOGOUT_RADIUS + "m) | Surowce: §b" + SELECTED_RESOURCES), false);
+            client.player.sendMessage(Text.literal("§b[DiamentBot] §fZaładowany! §bH §f= start/stop | §b/dlogout §f= auto-log (≤" + (int) AUTO_LOGOUT_RADIUS + "m) | Surowce: §b" + SELECTED_RESOURCES), false);
         }
 
         while (diamondToggleKey.wasPressed()) {
@@ -151,6 +159,8 @@ public class DiamentModClient implements ClientModInitializer {
                 lockedTarget = null;
                 timedTarget = null;
                 targetAttemptTicks = 0;
+                lastWalkPos = null;
+                walkStuckTicks = 0;
                 timedDropUuid = null;
                 dropAttemptTicks = 0;
                 pickupTargetPos = null;
@@ -186,6 +196,8 @@ public class DiamentModClient implements ClientModInitializer {
         lockedTarget = null;
         timedTarget = null;
         targetAttemptTicks = 0;
+        lastWalkPos = null;
+        walkStuckTicks = 0;
         timedDropUuid = null;
         dropAttemptTicks = 0;
         pickupTargetPos = null;
@@ -274,6 +286,8 @@ public class DiamentModClient implements ClientModInitializer {
                 lockedTarget = null;
                 timedTarget = null;
                 targetAttemptTicks = 0;
+                lastWalkPos = null;
+                walkStuckTicks = 0;
                 diamondScanCooldown = 0;
                 releaseAttackKey(client);
             } else if ((DIAMOND_AVOID_LAVA && hasLavaNeighbor(world, lockedTarget))
@@ -282,6 +296,8 @@ public class DiamentModClient implements ClientModInitializer {
                 lockedTarget = null;
                 timedTarget = null;
                 targetAttemptTicks = 0;
+                lastWalkPos = null;
+                walkStuckTicks = 0;
             }
         }
 
@@ -304,10 +320,14 @@ public class DiamentModClient implements ClientModInitializer {
             lockedTarget = targets.get(0);
             timedTarget = lockedTarget;
             targetAttemptTicks = 0;
+            lastWalkPos = null;
+            walkStuckTicks = 0;
         }
 
         // Jeśli tuż obok leży świeży drop — od razu go podnieś
         if (tryCollectNearbyDrop(client, player, world, 3.5)) {
+            lastWalkPos = null;
+            walkStuckTicks = 0;
             return;
         }
 
@@ -321,6 +341,8 @@ public class DiamentModClient implements ClientModInitializer {
                 lockedTarget = null;
                 timedTarget = null;
                 targetAttemptTicks = 0;
+                lastWalkPos = null;
+                walkStuckTicks = 0;
                 diamondScanCooldown = 0;
                 sendActionBar(client, "Nie wykopano przez 15s — zmieniam cel!");
                 return;
@@ -328,30 +350,88 @@ public class DiamentModClient implements ClientModInitializer {
         } else {
             timedTarget = lockedTarget;
             targetAttemptTicks = 0;
+            lastWalkPos = null;
+            walkStuckTicks = 0;
         }
 
         Vec3d aimPoint = Vec3d.ofCenter(lockedTarget);
-        double dist = player.getEyePos().distanceTo(aimPoint);
+        Vec3d playerPos = player.getPos();
+        double dist3D = player.getEyePos().distanceTo(aimPoint);
+        double dx = aimPoint.x - playerPos.x;
+        double dz = aimPoint.z - playerPos.z;
+        double distXZ = Math.sqrt(dx * dx + dz * dz);
+        double dy = aimPoint.y - playerPos.y;
 
-        if (dist <= 4.4) {
-            resetMovementKeys(client);
-            smoothLookAt(player, aimPoint, 32.0f, 26.0f);
-            // Trzymamy cały czas przycisk kopania dopiero gdy celownik jest na bloku
-            if (isAimedAt(player, aimPoint, 18.0f)) {
+        // Zawsze płynnie celuj w rudę (raz na tick, bez podwójnego obrotu)
+        smoothLookAt(player, aimPoint, 42.0f, 34.0f);
+
+        boolean directlyAboveOrBelow = distXZ <= 1.35 && Math.abs(dy) > 1.2;
+        boolean shouldWalk = DIAMOND_AUTO_WALK && distXZ > WALK_CLOSE_DIST_XZ && !directlyAboveOrBelow;
+
+        // Wykrywanie zablokowania podczas podchodzenia do rudy
+        if (shouldWalk) {
+            if (lastWalkPos == null || playerPos.squaredDistanceTo(lastWalkPos) > 0.015) {
+                lastWalkPos = playerPos;
+                walkStuckTicks = 0;
+            } else {
+                walkStuckTicks++;
+            }
+
+            if (walkStuckTicks >= STUCK_SKIP_TICKS) {
+                skippedTargets.put(lockedTarget, player.age + SKIP_COOLDOWN_TICKS);
+                releaseAttackKey(client);
+                stopMining(client);
+                lockedTarget = null;
+                timedTarget = null;
+                targetAttemptTicks = 0;
+                lastWalkPos = null;
+                walkStuckTicks = 0;
+                diamondScanCooldown = 0;
+                sendActionBar(client, "Nie mogę podejść — szukam innej rudy!");
+                return;
+            }
+        } else {
+            lastWalkPos = null;
+            walkStuckTicks = 0;
+        }
+
+        // Kopanie w zasięgu (również W TRAKCIE podchodzenia!) oraz przekopywanie ściany przy kolizji
+        BlockPos hitPos = getCrosshairBlockPos(client);
+        boolean safeHit = hitPos != null
+                && !world.getBlockState(hitPos).isOf(Blocks.BEDROCK)
+                && (!DIAMOND_AVOID_LAVA || !hasLavaNeighbor(world, hitPos));
+
+        if (dist3D <= MINE_REACH && isAimedAt(player, aimPoint, 22.0f)) {
+            if (hitPos == null || hitPos.equals(lockedTarget) || safeHit) {
                 client.options.attackKey.setPressed(true);
             } else {
                 releaseAttackKey(client);
             }
+        } else if (shouldWalk && (player.horizontalCollision || walkStuckTicks >= STUCK_DIG_TICKS) && safeHit) {
+            client.options.attackKey.setPressed(true);
+        } else {
+            releaseAttackKey(client);
+        }
 
-            if (player.age % 6 == 0) {
-                sendActionBar(client, "Kopię AFK (trzymam LPM) | Wykopano: " + diamondMinedCount);
+        if (shouldWalk) {
+            boolean shouldJump = dy > 0.65 || (player.horizontalCollision && canStepUp(world, player, aimPoint));
+            applyWalkKeys(client, player, aimPoint, shouldJump, distXZ > 2.4);
+            if (player.age % 8 == 0) {
+                sendActionBar(client, (dist3D <= MINE_REACH ? "Podchodzę i kopię" : "Idę do rudy")
+                        + " (" + String.format("%.1f", distXZ) + " m) | Wykopano: " + diamondMinedCount);
             }
             return;
         }
 
-        // Cel jest dalej niż 4.4 kratki — puść LPM i podejdź
-        releaseAttackKey(client);
-        walkOrWaitForDiamond(client, player, lockedTarget, aimPoint, dist);
+        resetMovementKeys(client);
+        if (dist3D > MINE_REACH) {
+            walkOrWaitForDiamond(client, player, lockedTarget, aimPoint, dist3D);
+            return;
+        }
+
+        if (player.age % 6 == 0) {
+            sendActionBar(client, "Kopię rudę | Wykopano: " + diamondMinedCount);
+        }
     }
 
     private void tickDiamondFastPackets(MinecraftClient client, ClientPlayerEntity player, ClientWorld world, int maxParallel) {
@@ -410,10 +490,21 @@ public class DiamentModClient implements ClientModInitializer {
         }
 
         if (!diamondBreakProgress.isEmpty()) {
-            resetMovementKeys(client);
             BlockPos lookTarget = diamondBreakProgress.keySet().iterator().next();
-            smoothLookAt(player, Vec3d.ofCenter(lookTarget), 35.0f, 30.0f);
+            Vec3d lookCenter = Vec3d.ofCenter(lookTarget);
+            smoothLookAt(player, lookCenter, 40.0f, 34.0f);
             player.swingHand(Hand.MAIN_HAND);
+
+            double lx = lookCenter.x - player.getX();
+            double lz = lookCenter.z - player.getZ();
+            double lDistXZ = Math.sqrt(lx * lx + lz * lz);
+            double lDy = lookCenter.y - player.getY();
+            if (DIAMOND_AUTO_WALK && lDistXZ > WALK_CLOSE_DIST_XZ && !(lDistXZ <= 1.35 && Math.abs(lDy) > 1.2)) {
+                boolean jump = lDy > 0.65 || (player.horizontalCollision && canStepUp(world, player, lookCenter));
+                applyWalkKeys(client, player, lookCenter, jump, lDistXZ > 2.4);
+            } else {
+                resetMovementKeys(client);
+            }
 
             List<BlockPos> finished = new ArrayList<>();
             for (Map.Entry<BlockPos, Float> entry : new ArrayList<>(diamondBreakProgress.entrySet())) {
@@ -480,7 +571,11 @@ public class DiamentModClient implements ClientModInitializer {
 
     private void walkOrWaitForDiamond(MinecraftClient client, ClientPlayerEntity player, BlockPos closest, Vec3d center, double dist) {
         if (DIAMOND_AUTO_WALK) {
-            walkToward(client, player, center, closest.getY() > player.getY() + 0.4 || player.horizontalCollision);
+            double dx = center.x - player.getX();
+            double dz = center.z - player.getZ();
+            double distXZ = Math.sqrt(dx * dx + dz * dz);
+            boolean jump = closest.getY() > player.getY() + 0.5 || (player.horizontalCollision && client.world != null && canStepUp(client.world, player, center));
+            walkToward(client, player, center, jump, distXZ > 2.4);
             if (player.age % 10 == 0) {
                 sendActionBar(client, "Podchodzę do surowca (" + String.format("%.1f", dist) + " m) | Wykopano: " + diamondMinedCount);
             }
@@ -497,6 +592,16 @@ public class DiamentModClient implements ClientModInitializer {
 
     private boolean isStandingOnBedrock(ClientWorld world, ClientPlayerEntity player) {
         return world.getBlockState(player.getBlockPos().down()).isOf(Blocks.BEDROCK);
+    }
+
+    private boolean isExposed(ClientWorld world, BlockPos pos) {
+        for (Direction dir : Direction.values()) {
+            BlockPos neighbor = pos.offset(dir);
+            if (world.getBlockState(neighbor).getCollisionShape(world, neighbor).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private List<BlockPos> findDiamondTargets(ClientWorld world, ClientPlayerEntity player) {
@@ -521,22 +626,26 @@ public class DiamentModClient implements ClientModInitializer {
         }
 
         Vec3d playerPos = player.getPos();
-        found.sort(Comparator.comparingDouble(p -> playerPos.squaredDistanceTo(Vec3d.ofCenter(p))));
+        // Preferuj najbliższe ODKRYTE rudy (żeby bot biegł prosto do widocznych bloków zamiast kopać w ślepą ścianę)
+        found.sort(Comparator.comparingDouble(p -> {
+            double dist = playerPos.distanceTo(Vec3d.ofCenter(p));
+            return dist + (isExposed(world, p) ? 0.0 : 4.0);
+        }));
         return found;
     }
 
     private boolean isDiamondTarget(BlockState state) {
-        if (DIAMOND_MINE_BLOCKS && (state.isOf(Blocks.DIAMOND_BLOCK) || state.isOf(Blocks.EMERALD_BLOCK) || state.isOf(Blocks.GOLD_BLOCK) || state.isOf(Blocks.RAW_GOLD_BLOCK) || state.isOf(Blocks.IRON_BLOCK) || state.isOf(Blocks.RAW_IRON_BLOCK) || state.isOf(Blocks.COPPER_BLOCK) || state.isOf(Blocks.RAW_COPPER_BLOCK) || state.isOf(Blocks.COAL_BLOCK) || state.isOf(Blocks.REDSTONE_BLOCK) || state.isOf(Blocks.LAPIS_BLOCK) || state.isOf(Blocks.NETHERITE_BLOCK) || state.isOf(Blocks.QUARTZ_BLOCK))) {
+        if (DIAMOND_MINE_BLOCKS && (state.isOf(Blocks.DIAMOND_BLOCK))) {
             return true;
         }
-        if (DIAMOND_MINE_ORES && (state.isOf(Blocks.DIAMOND_ORE) || state.isOf(Blocks.DEEPSLATE_DIAMOND_ORE) || state.isOf(Blocks.EMERALD_ORE) || state.isOf(Blocks.DEEPSLATE_EMERALD_ORE) || state.isOf(Blocks.GOLD_ORE) || state.isOf(Blocks.DEEPSLATE_GOLD_ORE) || state.isOf(Blocks.NETHER_GOLD_ORE) || state.isOf(Blocks.IRON_ORE) || state.isOf(Blocks.DEEPSLATE_IRON_ORE) || state.isOf(Blocks.COPPER_ORE) || state.isOf(Blocks.DEEPSLATE_COPPER_ORE) || state.isOf(Blocks.COAL_ORE) || state.isOf(Blocks.DEEPSLATE_COAL_ORE) || state.isOf(Blocks.REDSTONE_ORE) || state.isOf(Blocks.DEEPSLATE_REDSTONE_ORE) || state.isOf(Blocks.LAPIS_ORE) || state.isOf(Blocks.DEEPSLATE_LAPIS_ORE) || state.isOf(Blocks.ANCIENT_DEBRIS) || state.isOf(Blocks.NETHER_QUARTZ_ORE))) {
+        if (DIAMOND_MINE_ORES && (state.isOf(Blocks.DIAMOND_ORE) || state.isOf(Blocks.DEEPSLATE_DIAMOND_ORE))) {
             return true;
         }
         return false;
     }
 
     private boolean isTargetDropItem(ItemStack stack) {
-        return stack.isOf(Items.DIAMOND) || stack.isOf(Items.DIAMOND_BLOCK) || stack.isOf(Items.DIAMOND_ORE) || stack.isOf(Items.DEEPSLATE_DIAMOND_ORE) || stack.isOf(Items.EMERALD) || stack.isOf(Items.EMERALD_BLOCK) || stack.isOf(Items.EMERALD_ORE) || stack.isOf(Items.DEEPSLATE_EMERALD_ORE) || stack.isOf(Items.RAW_GOLD) || stack.isOf(Items.GOLD_INGOT) || stack.isOf(Items.GOLD_NUGGET) || stack.isOf(Items.GOLD_BLOCK) || stack.isOf(Items.RAW_GOLD_BLOCK) || stack.isOf(Items.GOLD_ORE) || stack.isOf(Items.DEEPSLATE_GOLD_ORE) || stack.isOf(Items.NETHER_GOLD_ORE) || stack.isOf(Items.RAW_IRON) || stack.isOf(Items.IRON_INGOT) || stack.isOf(Items.IRON_BLOCK) || stack.isOf(Items.RAW_IRON_BLOCK) || stack.isOf(Items.IRON_ORE) || stack.isOf(Items.DEEPSLATE_IRON_ORE) || stack.isOf(Items.RAW_COPPER) || stack.isOf(Items.COPPER_INGOT) || stack.isOf(Items.COPPER_BLOCK) || stack.isOf(Items.RAW_COPPER_BLOCK) || stack.isOf(Items.COPPER_ORE) || stack.isOf(Items.DEEPSLATE_COPPER_ORE) || stack.isOf(Items.COAL) || stack.isOf(Items.COAL_BLOCK) || stack.isOf(Items.COAL_ORE) || stack.isOf(Items.DEEPSLATE_COAL_ORE) || stack.isOf(Items.REDSTONE) || stack.isOf(Items.REDSTONE_BLOCK) || stack.isOf(Items.REDSTONE_ORE) || stack.isOf(Items.DEEPSLATE_REDSTONE_ORE) || stack.isOf(Items.LAPIS_LAZULI) || stack.isOf(Items.LAPIS_BLOCK) || stack.isOf(Items.LAPIS_ORE) || stack.isOf(Items.DEEPSLATE_LAPIS_ORE) || stack.isOf(Items.NETHERITE_BLOCK) || stack.isOf(Items.ANCIENT_DEBRIS) || stack.isOf(Items.NETHERITE_SCRAP) || stack.isOf(Items.NETHERITE_INGOT) || stack.isOf(Items.QUARTZ) || stack.isOf(Items.QUARTZ_BLOCK) || stack.isOf(Items.NETHER_QUARTZ_ORE);
+        return stack.isOf(Items.DIAMOND) || stack.isOf(Items.DIAMOND_BLOCK) || stack.isOf(Items.DIAMOND_ORE) || stack.isOf(Items.DEEPSLATE_DIAMOND_ORE);
     }
 
     private boolean hasLavaNeighbor(ClientWorld world, BlockPos pos) {
@@ -578,7 +687,7 @@ public class DiamentModClient implements ClientModInitializer {
             releaseAttackKey(client);
             stopMining(client);
             if (distXZ > 0.55) {
-                walkToward(client, player, pickupTargetPos, dy > 0.5 || player.horizontalCollision);
+                walkToward(client, player, pickupTargetPos, dy > 0.5 || player.horizontalCollision, distXZ > 2.4);
             } else {
                 resetMovementKeys(client);
             }
@@ -636,7 +745,7 @@ public class DiamentModClient implements ClientModInitializer {
         if (distXZ <= 0.45 && Math.abs(dy) <= 1.2) {
             resetMovementKeys(client);
         } else {
-            walkToward(client, player, dropPos, dy > 0.5 || player.horizontalCollision);
+            walkToward(client, player, dropPos, dy > 0.5 || player.horizontalCollision, distXZ > 2.4);
         }
 
         if (player.age % 10 == 0) {
@@ -765,36 +874,59 @@ public class DiamentModClient implements ClientModInitializer {
         return dz > 0 ? Direction.SOUTH : Direction.NORTH;
     }
 
-    private void walkToward(MinecraftClient client, ClientPlayerEntity player, Vec3d target, boolean jump) {
+    private BlockPos getCrosshairBlockPos(MinecraftClient client) {
+        if (client.crosshairTarget instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) {
+            return bhr.getBlockPos();
+        }
+        return null;
+    }
+
+    private boolean canStepUp(ClientWorld world, ClientPlayerEntity player, Vec3d target) {
+        Vec3d eyes = player.getEyePos();
+        double dx = target.x - eyes.x;
+        double dz = target.z - eyes.z;
+        double len = Math.sqrt(dx * dx + dz * dz);
+        if (len < 0.001) return false;
+        int stepX = (int) Math.round(dx / len);
+        int stepZ = (int) Math.round(dz / len);
+        if (stepX == 0 && stepZ == 0) return false;
+        BlockPos frontFeet = player.getBlockPos().add(stepX, 0, stepZ);
+        BlockPos frontHead = frontFeet.up();
+        BlockPos frontAboveHead = frontFeet.up(2);
+        boolean footBlocked = !world.getBlockState(frontFeet).getCollisionShape(world, frontFeet).isEmpty();
+        boolean headClear = world.getBlockState(frontHead).getCollisionShape(world, frontHead).isEmpty();
+        boolean aboveClear = world.getBlockState(frontAboveHead).getCollisionShape(world, frontAboveHead).isEmpty();
+        return footBlocked && headClear && aboveClear;
+    }
+
+    private void walkToward(MinecraftClient client, ClientPlayerEntity player, Vec3d target, boolean jump, boolean sprint) {
+        smoothLookAt(player, target, 45.0f, 28.0f);
+        applyWalkKeys(client, player, target, jump, sprint);
+    }
+
+    private void applyWalkKeys(MinecraftClient client, ClientPlayerEntity player, Vec3d target, boolean jump, boolean sprint) {
         Vec3d eyes = player.getEyePos();
         double dx = target.x - eyes.x;
         double dz = target.z - eyes.z;
         float desiredYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        float deltaYaw = MathHelper.wrapDegrees(desiredYaw - player.getYaw());
-        smoothLookAtHorizontal(player, target, 45.0f);
+        // Sprawdzaj kąt PO obrocie kamery, żeby postać ruszała od razu
+        float remainingYaw = Math.abs(MathHelper.wrapDegrees(desiredYaw - player.getYaw()));
 
-        // Idź do przodu dopiero gdy postać patrzy w stronę celu (żeby nie odchodzić od dropu za plecami)
-        if (Math.abs(deltaYaw) <= 45.0f) {
+        if (remainingYaw <= 50.0f) {
             client.options.forwardKey.setPressed(true);
             client.options.jumpKey.setPressed(jump);
+            client.options.sprintKey.setPressed(sprint && remainingYaw <= 28.0f);
         } else {
             client.options.forwardKey.setPressed(false);
             client.options.jumpKey.setPressed(false);
+            client.options.sprintKey.setPressed(false);
         }
     }
 
     private void resetMovementKeys(MinecraftClient client) {
         client.options.forwardKey.setPressed(false);
         client.options.jumpKey.setPressed(false);
-    }
-
-    private void smoothLookAtHorizontal(ClientPlayerEntity player, Vec3d target, float maxYawStep) {
-        Vec3d eyes = player.getEyePos();
-        double dx = target.x - eyes.x;
-        double dz = target.z - eyes.z;
-        float desiredYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        float deltaYaw = MathHelper.wrapDegrees(desiredYaw - player.getYaw());
-        player.setYaw(player.getYaw() + MathHelper.clamp(deltaYaw, -maxYawStep, maxYawStep));
+        client.options.sprintKey.setPressed(false);
     }
 
     private void smoothLookAt(ClientPlayerEntity player, Vec3d target, float maxYawStep, float maxPitchStep) {

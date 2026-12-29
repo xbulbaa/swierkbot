@@ -1,6 +1,6 @@
 DiamentBot (AFK kopanie surowcow - Box PvP) - Minecraft Java 1.21.8 (Fabric)
-Klawisz Start/Stop: F7 | Tryb: hold | Promien: 4 kratek
-Surowce: diamond, emerald, gold, iron, copper, coal, redstone, netherite, lapis, quartz (blok + ruda + deepslate + surowy blok)
+Klawisz Start/Stop: H | Tryb: hold | Promien: 6 kratek
+Surowce: diamond (blok + ruda + deepslate + surowy blok)
 Auto-wylogowanie: TAK (gdy gracz <= 15 kratek)
 Dodatkowe zabezpieczenia: blokada kopania w dół na bedrocku, zmiana celu po 15s, po wykopaniu bloku podchodzi po drop i kopie dalej, /spawn + stop przy pełnym EQ.
 
@@ -9,7 +9,7 @@ Komendy w grze:
   /diament info - pokaz surowce i ile wykopano
 
 1. Rozpakuj ten ZIP i wrzuc pliki z zachowaniem folderow do swojego repozytorium na GitHub -> Commit changes.
-2. Wejdz w zakladke "Actions" -> poczekaj 1-2 min na zielony znaczek przy "Build DiamentBot" -> pobierz "diamentbot-1.21.8-v1.1.0-jar" z sekcji "Artifacts".
-3. Rozpakuj pobrany plik i wrzuc SAM plik diamentbot-1.21.8-1.1.0.jar prosto do folderu mods/ (bez podfolderu Artifacts/, bez -sources.jar).
+2. Wejdz w zakladke "Actions" -> poczekaj 1-2 min na zielony znaczek przy "Build DiamentBot" -> pobierz "diamentbot-1.21.8-v1.2.0-jar" z sekcji "Artifacts".
+3. Rozpakuj pobrany plik i wrzuc SAM plik diamentbot-1.21.8-1.2.0.jar prosto do folderu mods/ (bez podfolderu Artifacts/, bez -sources.jar).
 4. Odpal Minecraft Java (Fabric 1.21.8 + Fabric API).
-5. W grze wez zelazny, diamentowy lub netherite kilof i nacisnij F7!
+5. W grze wez zelazny, diamentowy lub netherite kilof i nacisnij H!
