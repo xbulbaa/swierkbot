@@ -47,12 +47,12 @@ import java.util.*;
 public class DiamentModClient implements ClientModInitializer {
 
     private static final boolean DIAMOND_MINER_ENABLED = true;
-    private static final int DIAMOND_RADIUS = 10;
+    private static final int DIAMOND_RADIUS = 4;
     private static final boolean DIAMOND_AUTO_WALK = true;
     private static final boolean DIAMOND_AVOID_LAVA = true;
     private static final boolean DIAMOND_LOOP = true;
     private static final String DIAMOND_SPEED_MODE = "hold";
-    private static final int DIAMOND_PARALLEL_LIMIT = 16;
+    private static final int DIAMOND_PARALLEL_LIMIT = 4;
     private static final boolean DIAMOND_MINE_BLOCKS = true;
     private static final boolean DIAMOND_MINE_ORES = true;
     private static final boolean COLLECT_DROPS = true;
@@ -306,8 +306,8 @@ public class DiamentModClient implements ClientModInitializer {
             targetAttemptTicks = 0;
         }
 
-        // Jeśli w międzyczasie zespawnił się drop obok (np. z opóźnieniem serwera) — od razu go podnieś
-        if (tryCollectNearbyDrop(client, player, world, Math.max(8.0, DIAMOND_RADIUS + 2.0))) {
+        // Jeśli tuż obok leży świeży drop — od razu go podnieś
+        if (tryCollectNearbyDrop(client, player, world, 3.5)) {
             return;
         }
 
@@ -504,7 +504,6 @@ public class DiamentModClient implements ClientModInitializer {
 
         List<BlockPos> found = new ArrayList<>();
         BlockPos origin = player.getBlockPos();
-        Vec3d eyes = player.getEyePos();
         int r = DIAMOND_RADIUS;
         boolean onBedrock = isStandingOnBedrock(world, player);
 
@@ -521,7 +520,8 @@ public class DiamentModClient implements ClientModInitializer {
             }
         }
 
-        found.sort(Comparator.comparingDouble(p -> eyes.squaredDistanceTo(Vec3d.ofCenter(p))));
+        Vec3d playerPos = player.getPos();
+        found.sort(Comparator.comparingDouble(p -> playerPos.squaredDistanceTo(Vec3d.ofCenter(p))));
         return found;
     }
 
@@ -649,19 +649,26 @@ public class DiamentModClient implements ClientModInitializer {
         double rXZ = Math.max(8.0, DIAMOND_RADIUS + 2.0);
         double rY = Math.max(6.0, DIAMOND_RADIUS);
         Box searchBox = new Box(player.getBlockPos()).expand(rXZ, rY, rXZ);
-        ItemEntity best = null;
-        double bestDist = Double.MAX_VALUE;
+        ItemEntity bestResource = null;
+        double bestResourceDist = Double.MAX_VALUE;
+        ItemEntity bestAny = null;
+        double bestAnyDist = Double.MAX_VALUE;
         for (Entity entity : world.getOtherEntities(player, searchBox)) {
             if (!(entity instanceof ItemEntity itemEntity)) continue;
             if (skippedDrops.containsKey(itemEntity.getUuid())) continue;
             if (DIAMOND_AVOID_LAVA && world.getBlockState(itemEntity.getBlockPos()).isOf(Blocks.LAVA)) continue;
             double d = player.squaredDistanceTo(itemEntity);
-            if (d < bestDist) {
-                bestDist = d;
-                best = itemEntity;
+            if (isTargetDropItem(itemEntity.getStack())) {
+                if (d < bestResourceDist) {
+                    bestResourceDist = d;
+                    bestResource = itemEntity;
+                }
+            } else if (d < bestAnyDist) {
+                bestAnyDist = d;
+                bestAny = itemEntity;
             }
         }
-        return best;
+        return bestResource != null ? bestResource : bestAny;
     }
 
     private boolean hasDiamondInventorySpace(ClientPlayerEntity player) {
