@@ -48,6 +48,7 @@ import java.util.*;
  */
 public class DiamentModClient implements ClientModInitializer {
 
+    private static final String MOD_VERSION = "1.2.0";
     private static final boolean DIAMOND_MINER_ENABLED = true;
     private static final int DIAMOND_RADIUS = 6;
     private static final boolean DIAMOND_AUTO_WALK = true;
@@ -104,7 +105,7 @@ public class DiamentModClient implements ClientModInitializer {
 
         registerCommands();
         ClientTickEvents.END_CLIENT_TICK.register(this::onClientTick);
-        System.out.println("[DiamentBot] Zaladowano poprawnie! Klawisz: H | Tryb: " + DIAMOND_SPEED_MODE);
+        System.out.println("[DiamentBot v" + MOD_VERSION + "] Zaladowano poprawnie! Klawisz: H | Tryb: " + DIAMOND_SPEED_MODE);
     }
 
     private void registerCommands() {
@@ -130,7 +131,7 @@ public class DiamentModClient implements ClientModInitializer {
 
     private int showInfo(ClientPlayerEntity player) {
         if (player == null) return 0;
-        player.sendMessage(Text.literal("§b[DiamentBot] §fStan: " + (diamondRunning ? "§aWŁ." : "§cWYŁ.")
+        player.sendMessage(Text.literal("§b[DiamentBot v" + MOD_VERSION + "] §fStan: " + (diamondRunning ? "§aWŁ." : "§cWYŁ.")
                 + " §f| Surowce: §b" + SELECTED_RESOURCES
                 + " §f| AutoLog: " + (autoLogoutEnabled ? "§a≤" + (int) AUTO_LOGOUT_RADIUS + "m" : "§cWYŁ.")
                 + " §f| Tryb: §b" + DIAMOND_SPEED_MODE
@@ -146,7 +147,7 @@ public class DiamentModClient implements ClientModInitializer {
 
         if (!welcomed) {
             welcomed = true;
-            client.player.sendMessage(Text.literal("§b[DiamentBot] §fZaładowany! §bH §f= start/stop | §b/dlogout §f= auto-log (≤" + (int) AUTO_LOGOUT_RADIUS + "m) | Surowce: §b" + SELECTED_RESOURCES), false);
+            client.player.sendMessage(Text.literal("§b[DiamentBot v" + MOD_VERSION + "] §fZaładowany! §bH §f= start/stop | §b/dlogout §f= auto-log (≤" + (int) AUTO_LOGOUT_RADIUS + "m) | Surowce: §b" + SELECTED_RESOURCES), false);
         }
 
         while (diamondToggleKey.wasPressed()) {
@@ -170,7 +171,7 @@ public class DiamentModClient implements ClientModInitializer {
                 packetStartTicks.clear();
                 skippedTargets.clear();
                 skippedDrops.clear();
-                sendActionBar(client, "DiamentBot START (" + DIAMOND_SPEED_MODE.toUpperCase() + ") — surowce: " + SELECTED_RESOURCES);
+                sendActionBar(client, "DiamentBot v" + MOD_VERSION + " START (" + DIAMOND_SPEED_MODE.toUpperCase() + ") — surowce: " + SELECTED_RESOURCES);
             } else {
                 stopDiamondBot(client, "DiamentBot ZATRZYMANY. Wykopano: " + diamondMinedCount);
             }
