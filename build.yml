@@ -98,7 +98,7 @@ jobs:
       - name: Udostępnij gotowy plik .jar do pobrania
         uses: actions/upload-artifact@v4
         with:
-          name: diamentbot-1.21.8-jar
+          name: diamentbot-1.21.8-v1.1.0-jar
           path: |
             build/libs/*.jar
             !build/libs/*-sources.jar

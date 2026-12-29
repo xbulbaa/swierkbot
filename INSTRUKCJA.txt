@@ -9,7 +9,7 @@ Komendy w grze:
   /diament info - pokaz surowce i ile wykopano
 
 1. Rozpakuj ten ZIP i wrzuc pliki z zachowaniem folderow do swojego repozytorium na GitHub -> Commit changes.
-2. Wejdz w zakladke "Actions" -> poczekaj 1-2 min na zielony znaczek przy "Build DiamentBot" -> pobierz "diamentbot-1.21.8-jar" z sekcji "Artifacts".
-3. Rozpakuj pobrany plik i wrzuc SAM plik diamentbot-1.21.8-1.0.0.jar prosto do folderu mods/ (bez podfolderu Artifacts/, bez -sources.jar).
+2. Wejdz w zakladke "Actions" -> poczekaj 1-2 min na zielony znaczek przy "Build DiamentBot" -> pobierz "diamentbot-1.21.8-v1.1.0-jar" z sekcji "Artifacts".
+3. Rozpakuj pobrany plik i wrzuc SAM plik diamentbot-1.21.8-1.1.0.jar prosto do folderu mods/ (bez podfolderu Artifacts/, bez -sources.jar).
 4. Odpal Minecraft Java (Fabric 1.21.8 + Fabric API).
 5. W grze wez zelazny, diamentowy lub netherite kilof i nacisnij F7!
