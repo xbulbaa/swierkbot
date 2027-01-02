@@ -19,9 +19,10 @@ jobs:
           distribution: 'temurin'
           cache: 'gradle'
 
-      - name: Usuń pozostałe pliki szablonu ExampleMod
+      - name: Usuń pozostałe pliki szablonu i starych modów
         run: |
           rm -rf src/main/java/com/example src/client/java/com/example
+          rm -rf src/main/java/pl/diamentbot src/main/java/pl/swierkbot src/client/java/pl/diamentbot src/client/java/pl/swierkbot
           rm -f src/main/resources/*.mixins.json src/client/resources/*.mixins.json
 
       - name: Nadaj uprawnienia dla gradlew
@@ -89,8 +90,13 @@ jobs:
       - name: Sprawdź pliki przed kompilacją
         run: |
           ls -la src/main/java/pl/fakeeve/
-          grep -n "MOD_VERSION" src/main/java/pl/fakeeve/FakeEveClient.java || echo "UWAGA: brak MOD_VERSION"
+          grep -n "MOD_VERSION" src/main/java/pl/fakeeve/FakeEveClient.java
           cat src/main/resources/fabric.mod.json
+          grep -q '"id"[[:space:]]*:[[:space:]]*"fakeeve"' src/main/resources/fabric.mod.json || (echo "BLAD: fabric.mod.json nie ma id fakeeve! Uzyj nowego pustego repozytorium." && exit 1)
+          if grep -qiE "diamentbot|swierkbot" src/main/resources/fabric.mod.json; then
+            echo "BLAD: w fabric.mod.json zostal stary mod diamentbot/swierkbot!"
+            exit 1
+          fi
 
       - name: Zbuduj mod (.jar) dla Minecraft Java 1.21.8
         run: ./gradlew build --no-daemon
@@ -99,8 +105,10 @@ jobs:
         run: |
           ls -lh build/libs/
           for f in build/libs/*.jar; do
+            case "$f" in *-sources.jar) continue ;; esac
             echo "=== $f ==="
-            jar tf "$f" | grep -E "FakeEveClient|fabric.mod.json" || true
+            jar tf "$f" | grep -E "FakeEveClient|fabric.mod.json" || exit 1
+            unzip -p "$f" fabric.mod.json | grep -q '"id"[[:space:]]*:[[:space:]]*"fakeeve"' || (echo "BLAD: zbudowany jar nie ma id fakeeve!" && exit 1)
           done
 
       - name: Udostępnij gotowy plik .jar do pobrania
