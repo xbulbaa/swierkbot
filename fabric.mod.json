@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
   "id": "diamentbot",
-  "version": "2.1.0",
-  "name": "MineGUI",
-  "description": "Nowoczesne GUI do Minecraft Java 1.21.8 — podświetlanie wybranych bloków pod ziemią i graczy (z wyborem kolorów), automatyczne kopanie, strefa Pos1/Pos2, ochrona i statystyki.",
+  "version": "1.0.0",
+  "name": "FakeEve",
+  "description": "FakeEve v1.0.0 dla Minecraft Java 1.21.8 — katalog eventówek anarchia.gg w GUI. Kliknięcie dodaje wyłącznie lokalny, wizualny przedmiot widoczny tylko u Ciebie.",
   "authors": [
-    "MineGUI"
+    "FakeEve"
   ],
   "environment": "client",
   "entrypoints": {

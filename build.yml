@@ -1,4 +1,4 @@
-name: Build MineGUI
+name: Build FakeEve
 
 on:
   push:
@@ -41,7 +41,7 @@ jobs:
               if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
                   def replacement = rewriteUrl(repo.url)
                   if (replacement != null) {
-                      println "MineGUI mirror: ${repo.url} -> ${replacement}"
+                      println "FakeEve mirror: ${repo.url} -> ${replacement}"
                       repo.setUrl(replacement)
                   }
                   def newArtifacts = []
@@ -99,7 +99,7 @@ jobs:
       - name: Udostępnij gotowy plik .jar do pobrania
         uses: actions/upload-artifact@v4
         with:
-          name: minegui-1.21.8-v2.1.0-jar
+          name: fakeeve-1.21.8-v1.0.0-jar
           path: |
             build/libs/*.jar
             !build/libs/*-sources.jar

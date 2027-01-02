@@ -1,18 +1,30 @@
-MineGUI v2.1.0 — Minecraft Java 1.21.8 (Fabric)
-Domyślne klawisze: GUI: O (/dgui) | ESP: X (/desp) | Kopanie: H | Tryb: M
+FakeEve v1.0.0 — Minecraft Java 1.21.8 (Fabric)
+Klawisz GUI: O | Komendy: /fakeeve, /fe, /dgui
 
-Zakładki w GUI:
-  1. ESP      — podświetlanie wybranych bloków pod ziemią oraz graczy (na ziemi i pod ziemią) + wybór kolorów
-  2. Kopanie  — Start/Stop, tryb RUDY / TUNEL / KAMIEN, rozmiar tunelu, zasięg, prędkość kamery
-  3. Obszar   — Pos1 / Pos2, presety 21x21 i 51x51, Ignoruj Y, cząsteczki granicy
-  4. Ochrona  — stop przed lawą, auto-zmiana kilofa, AutoLog, Auto-Komenda (/sell all itp.)
-  5. Filtry   — własna lista bloków ESP, filtr kopania i whitelist AutoLog
-  6. Staty    — czas sesji, wykopane bloki i rudy, tempo/godz., kilof i bindy (H/O/M/X)
+Co robi mod:
+- Wyświetla katalog 35 eventówek znanych z anarchia.gg w kategoriach: Stałe, Zużywalne, Wycofane.
+- Kliknięcie dowolnego przedmiotu wkłada wyłącznie lokalną (wizualną) kopię do Twojego ekwipunku.
+- Przedmiot jest widoczny tylko u Ciebie, nie działa na serwerze i znika po relogu lub synchronizacji EQ.
+- Prawy przycisk myszy z fake eventówką w ręce uruchamia lokalny podgląd efektów (cząsteczki, dźwięk, napis na pasku akcji — widoczne wyłącznie u Ciebie). Dla przedmiotów o nieznanym działaniu pokazuje uczciwą informację, że nie wiadomo dokładnie jak działają.
+- Przycisk "Usuń fake itemy" usuwa lokalne kopie wstawione przez FakeEve.
 
-Uwaga: Mody podświetlające bloki i graczy (ESP) są zwykle zabronione na publicznych serwerach — używaj na singleplayer lub prywatnym świecie.
+Uczciwa informacja o danych:
+- Potwierdzone działanie: 13 szt.
+- Częściowo znane: 11 szt.
+- Nie wiem dokładnie jak działa: 11 szt.
+- Lista pochodzi z publicznych stron (wiki.anarchia.gg, SpigotMC, opisy filmów YouTube) — nie mamy dostępu do oglądania klatek z TikToka ani wideo.
+- Prawdziwy serwer używa własnego resourcepacka, więc domyślnie mod pokazuje najbliższe vanilla ikony Minecrafta.
+
+Prawdziwe tekstury 3D (z resourcepacka serwera lub własnego):
+- Modele 3D nie są wbudowane w mod (należą do resourcepacka serwera).
+- Gdy masz załadowany resourcepack (np. na serwerze albo lokalnie w .minecraft/resourcepacks):
+  1. Weź prawdziwy przedmiot do ręki i wpisz /fe model <id> (Tab podpowie wszystkie ID, np. hydro_klatka).
+  2. Mod zapisze jego bazowy item, item_model (1.21.4+) oraz custom_model_data do config/fakeeve_models.properties.
+  3. Kliknij "Przeladuj 3D" w GUI (lub otwórz GUI ponownie) — zobaczysz prawdziwy model 3D (niebieska kropka w rogu slotu).
+  4. Samo /fe model bez ID pokaże w czacie model przedmiotu trzymanego w ręce, a /fe model_clear <id> go wyczyści.
 
 Instalacja przez GitHub Actions:
 1. Rozpakuj ten ZIP i wrzuć pliki (z zachowaniem folderów) do swojego repozytorium na GitHub.
-2. Wejdź w zakładkę "Actions", poczekaj 1-2 minuty na zielony znacznik przy "Build MineGUI".
-3. Pobierz artefakt minegui-1.21.8-v2.1.0-jar, rozpakuj i wrzuć plik .jar do .minecraft/mods/ razem z Fabric API.
+2. Wejdź w zakładkę "Actions", poczekaj 1-2 minuty na zielony znacznik przy "Build FakeEve".
+3. Pobierz artefakt fakeeve-1.21.8-v1.0.0-jar, rozpakuj i wrzuć plik .jar do .minecraft/mods/ razem z Fabric API.
 4. Odpal Minecraft Java 1.21.8 (Fabric) i naciśnij O w grze!

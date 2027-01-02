@@ -1,8 +1,5 @@
 {
-  "category.diamentbot": "MineGUI",
-  "key.category.diamentbot.main": "MineGUI",
-  "key.diamentbot.toggle": "Start / Stop Mining",
-  "key.diamentbot.gui": "Open MineGUI",
-  "key.diamentbot.mode": "Switch Mode (ORES / TUNNEL / STONE)",
-  "key.diamentbot.esp": "Toggle Highlighting (ESP)"
+  "category.diamentbot": "FakeEve",
+  "key.category.diamentbot.main": "FakeEve",
+  "key.diamentbot.gui": "Open FakeEve Catalog"
 }

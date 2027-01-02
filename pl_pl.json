@@ -1,8 +1,5 @@
 {
-  "category.diamentbot": "MineGUI",
-  "key.category.diamentbot.main": "MineGUI",
-  "key.diamentbot.toggle": "Start / Stop kopania",
-  "key.diamentbot.gui": "Otwórz GUI MineGUI",
-  "key.diamentbot.mode": "Przełącz tryb (RUDY / TUNEL / KAMIEN)",
-  "key.diamentbot.esp": "Włącz / Wyłącz podświetlanie (ESP)"
+  "category.diamentbot": "FakeEve",
+  "key.category.diamentbot.main": "FakeEve",
+  "key.diamentbot.gui": "Otwórz katalog FakeEve"
 }
