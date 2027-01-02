@@ -78,7 +78,7 @@ import java.util.*;
 public class DiamentModClient implements ClientModInitializer {
 
     private static final String MOD_VERSION = "2.1.0";
-    private static final int CONFIG_VERSION = 4;
+    private static final int CONFIG_VERSION = 5;
     private static final double MINE_REACH = 4.35;
     private static final int TARGET_TIMEOUT_TICKS = 100;
     private static final int SKIP_COOLDOWN_TICKS = 600;
@@ -90,7 +90,7 @@ public class DiamentModClient implements ClientModInitializer {
     private static final String[] ESP_PALETTE_NAMES = { "Zielony", "Cyjan", "Niebieski", "Żółty", "Pomarańczowy", "Czerwony", "Różowy", "Fioletowy", "Biały" };
 
     // --- Konfiguracja zapisywana w config/diamentbot.properties ---
-    private static String botMode = "RUDY"; // "RUDY", "TUNEL", "KAMIEN"
+    private static String botMode = "TUNEL"; // "RUDY", "TUNEL", "KAMIEN"
     private static String cameraSpeed = "NORMAL"; // "SLOW", "NORMAL", "FAST"
     private static int tunnelWidth = 3;
     private static int tunnelHeight = 3;
@@ -101,6 +101,7 @@ public class DiamentModClient implements ClientModInitializer {
     private static boolean avoidLava = true;
     private static boolean autoSwapPickaxe = true;
     private static int minPickaxeDurability = 15;
+    private static boolean autoLogoutOnLowPickaxe = true;
     private static boolean stopOnFullInventory = true;
     private static boolean autoLogoutEnabled = true;
     private static double autoLogoutRadius = 15.0;
@@ -230,6 +231,7 @@ public class DiamentModClient implements ClientModInitializer {
             avoidLava = Boolean.parseBoolean(props.getProperty("avoidLava", String.valueOf(avoidLava)));
             autoSwapPickaxe = Boolean.parseBoolean(props.getProperty("autoSwapPickaxe", String.valueOf(autoSwapPickaxe)));
             minPickaxeDurability = MathHelper.clamp(parseInt(props.getProperty("minPickaxeDurability"), minPickaxeDurability), 1, 60);
+            autoLogoutOnLowPickaxe = Boolean.parseBoolean(props.getProperty("autoLogoutOnLowPickaxe", String.valueOf(autoLogoutOnLowPickaxe)));
             stopOnFullInventory = Boolean.parseBoolean(props.getProperty("stopOnFullInventory", String.valueOf(stopOnFullInventory)));
             autoLogoutEnabled = Boolean.parseBoolean(props.getProperty("autoLogoutEnabled", String.valueOf(autoLogoutEnabled)));
             autoLogoutRadius = MathHelper.clamp(parseDouble(props.getProperty("autoLogoutRadius"), autoLogoutRadius), 3.0, 50.0);
@@ -316,6 +318,7 @@ public class DiamentModClient implements ClientModInitializer {
         props.setProperty("avoidLava", String.valueOf(avoidLava));
         props.setProperty("autoSwapPickaxe", String.valueOf(autoSwapPickaxe));
         props.setProperty("minPickaxeDurability", String.valueOf(minPickaxeDurability));
+        props.setProperty("autoLogoutOnLowPickaxe", String.valueOf(autoLogoutOnLowPickaxe));
         props.setProperty("stopOnFullInventory", String.valueOf(stopOnFullInventory));
         props.setProperty("autoLogoutEnabled", String.valueOf(autoLogoutEnabled));
         props.setProperty("autoLogoutRadius", String.format(Locale.US, "%.0f", autoLogoutRadius));
@@ -809,7 +812,11 @@ public class DiamentModClient implements ClientModInitializer {
         // Auto-zmiana i ochrona kilofa
         int pickStatus = ensurePickaxe(client);
         if (pickStatus == 0) {
-            stopBot(client, "Brak sprawnego kilofa (min. wyr. > " + minPickaxeDurability + ").");
+            String reason = "Niska wytrzymałość kilofa (<= " + minPickaxeDurability + " użyć).";
+            stopBot(client, reason);
+            if (autoLogoutOnLowPickaxe && client.getNetworkHandler() != null && client.getNetworkHandler().getConnection() != null) {
+                client.getNetworkHandler().getConnection().disconnect(Text.literal(reason));
+            }
             return;
         }
         if (pickStatus == 2) {
@@ -2083,12 +2090,12 @@ public class DiamentModClient implements ClientModInitializer {
                     () -> { minPickaxeDurability = Math.min(60, minPickaxeDurability + 5); saveConfig(); rebuildUi(); });
 
             this.addDrawableChild(ButtonWidget.builder(
-                    Text.literal("Stop pełne EQ: " + (stopOnFullInventory ? "§aTAK" : "§cNIE")), b -> {
-                        stopOnFullInventory = !stopOnFullInventory; saveConfig(); rebuildUi();
+                    Text.literal("Log niski kilof: " + (autoLogoutOnLowPickaxe ? "§aTAK" : "§cNIE")), b -> {
+                        autoLogoutOnLowPickaxe = !autoLogoutOnLowPickaxe; saveConfig(); rebuildUi();
                     }).dimensions(rx, y0 + 24, w, 20).build());
 
             this.addDrawableChild(ButtonWidget.builder(
-                    Text.literal("AutoLog: " + (autoLogoutEnabled ? "§aWŁ." : "§cWYŁ.")), b -> {
+                    Text.literal("AutoLog gracz: " + (autoLogoutEnabled ? "§aWŁ." : "§cWYŁ.")), b -> {
                         autoLogoutEnabled = !autoLogoutEnabled; saveConfig(); rebuildUi();
                     }).dimensions(lx, y0 + 48, w, 20).build());
 
