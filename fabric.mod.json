@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "id": "diamentbot",
+  "id": "fakeeve",
   "version": "1.0.0",
   "name": "FakeEve",
   "description": "FakeEve v1.0.0 dla Minecraft Java 1.21.8 — katalog eventówek anarchia.gg w GUI. Kliknięcie dodaje wyłącznie lokalny, wizualny przedmiot widoczny tylko u Ciebie.",
@@ -10,7 +10,7 @@
   "environment": "client",
   "entrypoints": {
     "client": [
-      "pl.swierkbot.DiamentModClient"
+      "pl.fakeeve.FakeEveClient"
     ]
   },
   "depends": {

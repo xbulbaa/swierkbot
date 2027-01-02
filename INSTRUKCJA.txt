@@ -1,5 +1,5 @@
 FakeEve v1.0.0 — Minecraft Java 1.21.8 (Fabric)
-Klawisz GUI: O | Komendy: /fakeeve, /fe, /dgui
+Klawisz GUI: V | Komendy: /fakeeve, /fe, /dgui
 
 Co robi mod:
 - Wyświetla katalog 35 eventówek znanych z anarchia.gg w kategoriach: Stałe, Zużywalne, Wycofane.
@@ -23,8 +23,8 @@ Prawdziwe tekstury 3D (z resourcepacka serwera lub własnego):
   3. Kliknij "Przeladuj 3D" w GUI (lub otwórz GUI ponownie) — zobaczysz prawdziwy model 3D (niebieska kropka w rogu slotu).
   4. Samo /fe model bez ID pokaże w czacie model przedmiotu trzymanego w ręce, a /fe model_clear <id> go wyczyści.
 
-Instalacja przez GitHub Actions:
-1. Rozpakuj ten ZIP i wrzuć pliki (z zachowaniem folderów) do swojego repozytorium na GitHub.
+Instalacja przez GitHub Actions (osobny mod — id: fakeeve):
+1. Rozpakuj ten ZIP i wrzuć pliki (z zachowaniem folderów: src/main/java/pl/fakeeve/FakeEveClient.java, src/main/resources/fabric.mod.json, build.gradle, gradle.properties, settings.gradle, .github/workflows/build.yml) do osobnego repozytorium na GitHubie (z plikami gradlew z szablonu Fabric).
 2. Wejdź w zakładkę "Actions", poczekaj 1-2 minuty na zielony znacznik przy "Build FakeEve".
-3. Pobierz artefakt fakeeve-1.21.8-v1.0.0-jar, rozpakuj i wrzuć plik .jar do .minecraft/mods/ razem z Fabric API.
-4. Odpal Minecraft Java 1.21.8 (Fabric) i naciśnij O w grze!
+3. Pobierz artefakt fakeeve-1.21.8-v1.0.0-jar, rozpakuj i wrzuć plik fakeeve-1.21.8-1.0.0.jar (nie -sources.jar!) do folderu mods swojego launchera razem z Fabric API.
+4. Odpal Minecraft Java 1.21.8 (Fabric) i naciśnij V w grze (albo wpisz /fakeeve)!

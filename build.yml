@@ -19,10 +19,9 @@ jobs:
           distribution: 'temurin'
           cache: 'gradle'
 
-      - name: Usuń pozostałe pliki szablonu ExampleMod i stare klasy
+      - name: Usuń pozostałe pliki szablonu ExampleMod
         run: |
           rm -rf src/main/java/com/example src/client/java/com/example
-          rm -f src/main/java/pl/swierkbot/SwierkModClient.java
           rm -f src/main/resources/*.mixins.json src/client/resources/*.mixins.json
 
       - name: Nadaj uprawnienia dla gradlew
@@ -89,8 +88,8 @@ jobs:
 
       - name: Sprawdź pliki przed kompilacją
         run: |
-          ls -la src/main/java/pl/swierkbot/
-          grep -n "MOD_VERSION" src/main/java/pl/swierkbot/DiamentModClient.java || echo "UWAGA: brak MOD_VERSION"
+          ls -la src/main/java/pl/fakeeve/
+          grep -n "MOD_VERSION" src/main/java/pl/fakeeve/FakeEveClient.java || echo "UWAGA: brak MOD_VERSION"
           cat src/main/resources/fabric.mod.json
 
       - name: Zbuduj mod (.jar) dla Minecraft Java 1.21.8
@@ -101,7 +100,7 @@ jobs:
           ls -lh build/libs/
           for f in build/libs/*.jar; do
             echo "=== $f ==="
-            jar tf "$f" | grep -E "DiamentModClient|fabric.mod.json" || true
+            jar tf "$f" | grep -E "FakeEveClient|fabric.mod.json" || true
           done
 
       - name: Udostępnij gotowy plik .jar do pobrania
