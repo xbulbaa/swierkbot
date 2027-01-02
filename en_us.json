@@ -1,5 +1,5 @@
 {
-  "category.diamentbot": "FakeEve",
+  "category.fakeeve": "FakeEve",
   "key.category.diamentbot.main": "FakeEve",
-  "key.diamentbot.gui": "Open FakeEve Catalog"
+  "key.fakeeve.gui": "Open FakeEve Catalog"
 }

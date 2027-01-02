@@ -25,10 +25,12 @@ import net.minecraft.item.Items;
 import net.minecraft.particle.ParticleEffect;
 import net.minecraft.particle.ParticleTypes;
 import net.minecraft.registry.Registries;
-import net.minecraft.sound.SoundEvents;
+import net.minecraft.sound.SoundEvent;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 import org.lwjgl.glfw.GLFW;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -43,12 +45,13 @@ import java.util.Properties;
 
 /**
  * FakeEve v1.0.0 — katalog eventowek anarchia.gg (tylko lokalny podglad wizualny).
- * Obsluguje prawdziwe modele 3D z aktualnie zaladowanego resourcepacka (serwera lub lokalnego)
- * przez item_model (1.21.4+) oraz custom_model_data (1.20.1-1.21.11).
- * Komenda /fe model <id> kopiuje model 3D z przedmiotu trzymanego w rece do config/fakeeve_models.properties.
+ * Klawisz: O | Komendy: /fakeeve, /fe, /dgui
+ * Modele 3D: /fe model <id> (zapisuje z reki do config/fakeeve_models.properties).
+ * Wszystkie przedmioty i efekty sa wylacznie lokalne (widzi je tylko gracz).
  */
 public class DiamentModClient implements ClientModInitializer {
     public static final String MOD_VERSION = "1.0.0";
+    private static final Logger LOGGER = LoggerFactory.getLogger("FakeEve");
     private static final String FAKE_MARKER = "Wizualny item (FakeEve)";
     private static final Path CONFIG_PATH = FabricLoader.getInstance().getConfigDir().resolve("fakeeve.properties");
     private static final Path MODELS_PATH = FabricLoader.getInstance().getConfigDir().resolve("fakeeve_models.properties");
@@ -61,67 +64,20 @@ public class DiamentModClient implements ClientModInitializer {
 
     private static final List<EventEntry> CATALOG = new ArrayList<>();
     private static final Map<String, ModelOverride> MODEL_OVERRIDES = new HashMap<>();
+    private static boolean catalogLoaded = false;
+    private static boolean welcomeShown = false;
     private static boolean wasUsePressed = false;
     private static int localEffectCooldown = 0;
     private static KeyBinding openGuiKey;
 
-    private static void populateCatalog() {
-        CATALOG.clear();
-        List<EventEntry> items = CATALOG;
-        items.add(new EventEntry("korona_anarchii", "Korona ANARCHII", "stale", "znane", Items.GOLDEN_HELMET, 0xFACC15, true, "Stałe efekty po założeniu na głowę: Speed II, Fire Resistance I, Strength II, Resistance III oraz Luck I.", "wiki.anarchia.gg, SpigotMC"));
-        items.add(new EventEntry("totem_ulaskawienia", "Totem ułaskawienia", "stale", "znane", Items.TOTEM_OF_UNDYING, 0x4ADE80, true, "Chroni sprzęt i uzbrojenie przed utratą.", "wiki.anarchia.gg"));
-        items.add(new EventEntry("excalibur", "Excalibur", "stale", "znane", Items.DIAMOND_SWORD, 0x22D3EE, true, "Miecz eventowy, którego siła/ostrość rośnie wraz z liczbą zabójstw.", "wiki.anarchia.gg, SpigotMC"));
-        items.add(new EventEntry("boski_topor", "Boski Topór", "stale", "znane", Items.NETHERITE_AXE, 0xFB923C, true, "Po użyciu (PPM) wyzwala falę uderzeniową, odpycha pobliskich graczy i daje chwilową odporność.", "SpigotMC, opisy YouTube"));
-        items.add(new EventEntry("trojzab_posejdona", "Trójząb Posejdona", "stale", "znane", Items.TRIDENT, 0x38BDF8, true, "Specjalny trójząb z cooldownem — przywołuje błyskawicę i odrzuca pobliskich wrogów.", "SpigotMC"));
-        items.add(new EventEntry("luk_kupidyna", "Łuk Kupidyna", "stale", "znane", Items.BOW, 0xF472B6, true, "Łuk z szansą na nałożenie oślepienia na trafionego gracza.", "SpigotMC, opisy YouTube"));
-        items.add(new EventEntry("arcus_magnus", "Arcus Magnus", "stale", "znane", Items.BOW, 0xC084FC, true, "Łuk eventowy (Halloween), którego obrażenia rosną z kolejnymi trafieniami w combo.", "opisy YouTube, SpigotMC"));
-        items.add(new EventEntry("sakiewka_dropu", "Sakiewka dropu", "stale", "znane", Items.BUNDLE, 0xD97706, true, "Zbiera łupy z graczy/mobów, które można później wypłacić.", "wiki.anarchia.gg, opisy YouTube"));
-        items.add(new EventEntry("bombarda_maxima", "Bombarda Maxima", "zuzywalne", "znane", Items.TNT, 0xF87171, true, "Jednorazowy ładunek wybuchowy niszczący bloki.", "wiki.anarchia.gg, SpigotMC"));
-        items.add(new EventEntry("krew_wampira", "Krew wampira", "zuzywalne", "znane", Items.POTION, 0xEF4444, true, "Jednorazowy przedmiot natychmiast leczący do pełnego HP.", "wiki.anarchia.gg, opisy YouTube"));
-        items.add(new EventEntry("sniezka_zamiany", "Śnieżka zamiany miejsc", "zuzywalne", "znane", Items.SNOWBALL, 0xE2E8F0, true, "Pozwala zamienić się pozycją z trafionym przeciwnikiem.", "wiki.anarchia.gg"));
-        items.add(new EventEntry("kostka_rubika", "Kostka Rubika", "zuzywalne", "znane", Items.MAGENTA_GLAZED_TERRACOTTA, 0xF472B6, true, "Jednorazowy przedmiot mieszający ekwipunek przeciwnika.", "wiki.anarchia.gg"));
-        items.add(new EventEntry("dynamit_na_skale", "Dynamit na skałę", "zuzywalne", "znane", Items.TNT, 0xFB923C, true, "Ładunek ułatwiający niszczenie twardych struktur / bedrocku (wg opisów).", "wiki.anarchia.gg, SpigotMC"));
-        items.add(new EventEntry("hydro_klatka", "Hydro klatka", "stale", "czesc", Items.WATER_BUCKET, 0x38BDF8, true, "Stały gadżet/wyrzutnia PvP tworzący wodną pułapkę — dokładny rozmiar, czas trwania i cooldown niepotwierdzone.", "opisy YouTube, społeczność anarchia.gg"));
-        items.add(new EventEntry("piekielny_miecz", "Piekielny miecz", "stale", "czesc", Items.NETHERITE_SWORD, 0xF87171, true, "Stała broń eventowa — dokładne statystyki i zdolność specjalna niepotwierdzone.", "wiki.anarchia.gg"));
-        items.add(new EventEntry("smoczy_miecz", "Smoczy miecz", "stale", "czesc", Items.DIAMOND_SWORD, 0xC084FC, true, "Stała broń eventowa — dokładne statystyki i efekt niepotwierdzone.", "wiki.anarchia.gg"));
-        items.add(new EventEntry("piekielna_tarcza", "Piekielna tarcza", "stale", "czesc", Items.SHIELD, 0xFB923C, true, "Stały przedmiot defensywny — dokładne bonusy i umiejętność niepotwierdzone.", "wiki.anarchia.gg"));
-        items.add(new EventEntry("rog_jednorozca", "Róg Jednorożca", "stale", "czesc", Items.GOAT_HORN, 0xF472B6, true, "Rzadki gadżet mobilności/walki — dokładny efekt niepotwierdzony.", "wiki.anarchia.gg"));
-        items.add(new EventEntry("wedka_surferka", "Wędka surferka", "stale", "czesc", Items.FISHING_ROD, 0x38BDF8, true, "Gadżet mobilnościowy (ograniczany w strefach walki) — dokładny zasięg/cooldown niepotwierdzone.", "wiki.anarchia.gg"));
-        items.add(new EventEntry("rozdzka_iluzjonisty", "Różdżka iluzjonisty", "stale", "czesc", Items.BLAZE_ROD, 0xA78BFA, true, "Gadżet manipulacyjny/teleportacyjny — dokładne działanie niepotwierdzone.", "wiki.anarchia.gg"));
-        items.add(new EventEntry("turbo_trap", "Turbo Trap", "zuzywalne", "czesc", Items.TRIPWIRE_HOOK, 0xFACC15, true, "Szybkie rozstawianie pułapki w PvP — dokładne wymiary i działanie niepotwierdzone.", "SpigotMC, opisy YouTube"));
-        items.add(new EventEntry("cudowna_latarnia", "Cudowna Latarnia", "stale", "czesc", Items.LANTERN, 0xFDE047, true, "Rzadki, cenny przedmiot eventowy — dokładne działanie niepotwierdzone.", "opisy YouTube"));
-        items.add(new EventEntry("jajko_olafa", "Jajko Olafa", "wycofane", "czesc", Items.EGG, 0xBAE6FD, true, "Zimowy/świąteczny item eventowy do zaskoczenia przeciwnika — dokładny efekt niepotwierdzony.", "opisy YouTube"));
-        items.add(new EventEntry("ksiega_ulaskawienie", "Księga: Ułaskawienie", "stale", "czesc", Items.ENCHANTED_BOOK, 0x4ADE80, true, "Księga związana z ułaskawieniem / ochroną sprzętu — dokładna mechanika niepotwierdzona.", "wiki.anarchia.gg"));
-        items.add(new EventEntry("siekiera_grincha", "Siekiera Grincha", "stale", "nieznane", Items.IRON_AXE, 0x86EFAC, true, "Nie wiem dokładnie jak działa — nazwa z listy eventów świątecznych.", "wiki.anarchia.gg"));
-        items.add(new EventEntry("lopata_grincha", "Łopata Grincha", "wycofane", "nieznane", Items.IRON_SHOVEL, 0x86EFAC, true, "Nie wiem dokładnie jak działa — nazwa znaleziona w opisach filmów / SpigotMC.", "opisy YouTube, SpigotMC"));
-        items.add(new EventEntry("kosa", "Kosa", "stale", "nieznane", Items.NETHERITE_HOE, 0x94A3B8, true, "Nie wiem dokładnie jak działa — nazwa z listy eventówek.", "wiki.anarchia.gg, SpigotMC"));
-        items.add(new EventEntry("legendarna_fontanna", "Legendarna Fontanna", "stale", "nieznane", Items.BEACON, 0x67E8F9, true, "Nie wiem dokładnie jak działa — nazwa z wiki serwera.", "wiki.anarchia.gg"));
-        items.add(new EventEntry("mlot_thora", "Młot Thora (Mjollnir)", "wycofane", "nieznane", Items.MACE, 0xCBD5E1, true, "Nie wiem dokładnie jak działa — wycofana/historyczna nazwa z opisów YouTube.", "opisy YouTube"));
-        items.add(new EventEntry("katana_samuraja", "Katana Samuraja", "wycofane", "nieznane", Items.IRON_SWORD, 0xE2E8F0, true, "Nie wiem dokładnie jak działa — wycofana/historyczna nazwa z opisów YouTube.", "opisy YouTube"));
-        items.add(new EventEntry("zabi_hak", "Żabi hak", "wycofane", "nieznane", Items.FISHING_ROD, 0x4ADE80, true, "Nie wiem dokładnie jak działa — wycofana/historyczna nazwa z opisów YouTube.", "opisy YouTube"));
-        items.add(new EventEntry("piracka_szabla", "Piracka szabla", "wycofane", "nieznane", Items.GOLDEN_SWORD, 0xFBBF24, true, "Nie wiem dokładnie jak działa — wycofana/historyczna nazwa z opisów YouTube.", "opisy YouTube"));
-        items.add(new EventEntry("latarnia_zniwiarza", "Latarnia Żniwiarza", "wycofane", "nieznane", Items.SOUL_LANTERN, 0x38BDF8, true, "Nie wiem dokładnie jak działa — nazwa z eventu Halloween na YouTube.", "opisy YouTube"));
-        items.add(new EventEntry("wzmocniona_elytra", "Wzmocniona Elytra", "wycofane", "nieznane", Items.ELYTRA, 0xC084FC, true, "Nie wiem dokładnie jak działa — nazwa z opisów paczek eventówek na YouTube.", "opisy YouTube"));
-        items.add(new EventEntry("magiczny_cukierek", "Magiczny cukierek", "zuzywalne", "nieznane", Items.COOKIE, 0xFDBA74, true, "Nie wiem dokładnie jak działa — nazwa z materiałów o eventach.", "opisy YouTube, wiki.anarchia.gg"));
-    }
-
-    private static void rebuildPreviewStacks() {
-        for (EventEntry entry : CATALOG) {
-            entry.previewStack = buildFakeStack(entry);
-        }
-    }
-
     @Override
     public void onInitializeClient() {
-        loadConfig();
-        loadModelOverrides();
-        populateCatalog();
-
+        // 1. Najpierw rejestrujemy klawisz i komendy — nic z configu/katalogu nie moze ich zablokowac
         openGuiKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "key.diamentbot.gui",
+                "key.fakeeve.gui",
                 InputUtil.Type.KEYSYM,
                 GLFW.GLFW_KEY_O,
-                "category.diamentbot"
+                "category.fakeeve"
         ));
 
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
@@ -145,6 +101,7 @@ public class DiamentModClient implements ClientModInitializer {
                             })
                             .then(ClientCommandManager.argument("id", StringArgumentType.word())
                                     .suggests((ctx, builder) -> {
+                                        ensureCatalogLoaded();
                                         for (EventEntry entry : CATALOG) {
                                             builder.suggest(entry.id);
                                         }
@@ -158,6 +115,7 @@ public class DiamentModClient implements ClientModInitializer {
                     .then(ClientCommandManager.literal("model_clear")
                             .then(ClientCommandManager.argument("id", StringArgumentType.word())
                                     .suggests((ctx, builder) -> {
+                                        ensureCatalogLoaded();
                                         for (EventEntry entry : CATALOG) {
                                             builder.suggest(entry.id);
                                         }
@@ -171,42 +129,157 @@ public class DiamentModClient implements ClientModInitializer {
         });
 
         ClientTickEvents.START_CLIENT_TICK.register(client -> {
+            if (client.player == null) {
+                welcomeShown = false;
+                wasUsePressed = false;
+                return;
+            }
+            if (!welcomeShown) {
+                welcomeShown = true;
+                client.player.sendMessage(
+                        Text.literal("[FakeEve] v" + MOD_VERSION + " aktywny! Nacisnij O lub wpisz /fakeeve (lub /fe).")
+                                .styled(s -> s.withColor(0x72D697)),
+                        false
+                );
+            }
             if (localEffectCooldown > 0) {
                 localEffectCooldown--;
             }
-            while (openGuiKey.wasPressed()) {
-                if (client.player != null && client.currentScreen == null) {
-                    client.setScreen(new FakeEveScreen());
+            while (openGuiKey != null && openGuiKey.wasPressed()) {
+                if (client.currentScreen == null) {
+                    openGuiNow(client);
                 }
             }
             boolean useNow = client.currentScreen == null && client.options != null && client.options.useKey.isPressed();
-            if (useNow && !wasUsePressed && localEffectCooldown == 0 && client.player != null && client.world != null) {
-                EventEntry heldEntry = findFakeEntryFromStack(client.player.getMainHandStack());
-                if (heldEntry != null) {
-                    triggerLocalEffect(client.player, client.world, heldEntry);
-                    localEffectCooldown = 14;
+            if (useNow && !wasUsePressed && localEffectCooldown == 0 && client.world != null) {
+                try {
+                    EventEntry heldEntry = findFakeEntryFromStack(client.player.getMainHandStack());
+                    if (heldEntry != null) {
+                        triggerLocalEffect(client.player, client.world, heldEntry);
+                        localEffectCooldown = 14;
+                    }
+                } catch (Throwable t) {
+                    LOGGER.error("[FakeEve] Blad efektu PPM", t);
                 }
             }
             wasUsePressed = useNow;
         });
+
+        // 2. Bezpieczne wczytanie ustawien (katalog laduje sie leniwie przy pierwszym otwarciu)
+        try {
+            loadConfig();
+        } catch (Throwable t) {
+            LOGGER.error("[FakeEve] Blad ladowania fakeeve.properties", t);
+        }
+        try {
+            loadModelOverrides();
+        } catch (Throwable t) {
+            LOGGER.error("[FakeEve] Blad ladowania fakeeve_models.properties", t);
+        }
+
+        LOGGER.info("[FakeEve] v{} zaladowany poprawnie! Klawisz: {}, komendy: /fakeeve, /fe, /dgui", MOD_VERSION, "O");
+    }
+
+    private static synchronized void ensureCatalogLoaded() {
+        if (catalogLoaded) return;
+        catalogLoaded = true;
+        try {
+            CATALOG.clear();
+        CATALOG.add(new EventEntry("korona_anarchii", "Korona ANARCHII", "stale", "znane", Items.GOLDEN_HELMET, 0xFACC15, true, "Stałe efekty po założeniu na głowę: Speed II, Fire Resistance I, Strength II, Resistance III oraz Luck I.", "wiki.anarchia.gg, SpigotMC"));
+        CATALOG.add(new EventEntry("totem_ulaskawienia", "Totem ułaskawienia", "stale", "znane", Items.TOTEM_OF_UNDYING, 0x4ADE80, true, "Chroni sprzęt i uzbrojenie przed utratą.", "wiki.anarchia.gg"));
+        CATALOG.add(new EventEntry("excalibur", "Excalibur", "stale", "znane", Items.DIAMOND_SWORD, 0x22D3EE, true, "Miecz eventowy, którego siła/ostrość rośnie wraz z liczbą zabójstw.", "wiki.anarchia.gg, SpigotMC"));
+        CATALOG.add(new EventEntry("boski_topor", "Boski Topór", "stale", "znane", Items.NETHERITE_AXE, 0xFB923C, true, "Po użyciu (PPM) wyzwala falę uderzeniową, odpycha pobliskich graczy i daje chwilową odporność.", "SpigotMC, opisy YouTube"));
+        CATALOG.add(new EventEntry("trojzab_posejdona", "Trójząb Posejdona", "stale", "znane", Items.TRIDENT, 0x38BDF8, true, "Specjalny trójząb z cooldownem — przywołuje błyskawicę i odrzuca pobliskich wrogów.", "SpigotMC"));
+        CATALOG.add(new EventEntry("luk_kupidyna", "Łuk Kupidyna", "stale", "znane", Items.BOW, 0xF472B6, true, "Łuk z szansą na nałożenie oślepienia na trafionego gracza.", "SpigotMC, opisy YouTube"));
+        CATALOG.add(new EventEntry("arcus_magnus", "Arcus Magnus", "stale", "znane", Items.BOW, 0xC084FC, true, "Łuk eventowy (Halloween), którego obrażenia rosną z kolejnymi trafieniami w combo.", "opisy YouTube, SpigotMC"));
+        CATALOG.add(new EventEntry("sakiewka_dropu", "Sakiewka dropu", "stale", "znane", Items.BUNDLE, 0xD97706, true, "Zbiera łupy z graczy/mobów, które można później wypłacić.", "wiki.anarchia.gg, opisy YouTube"));
+        CATALOG.add(new EventEntry("bombarda_maxima", "Bombarda Maxima", "zuzywalne", "znane", Items.TNT, 0xF87171, true, "Jednorazowy ładunek wybuchowy niszczący bloki.", "wiki.anarchia.gg, SpigotMC"));
+        CATALOG.add(new EventEntry("krew_wampira", "Krew wampira", "zuzywalne", "znane", Items.POTION, 0xEF4444, true, "Jednorazowy przedmiot natychmiast leczący do pełnego HP.", "wiki.anarchia.gg, opisy YouTube"));
+        CATALOG.add(new EventEntry("sniezka_zamiany", "Śnieżka zamiany miejsc", "zuzywalne", "znane", Items.SNOWBALL, 0xE2E8F0, true, "Pozwala zamienić się pozycją z trafionym przeciwnikiem.", "wiki.anarchia.gg"));
+        CATALOG.add(new EventEntry("kostka_rubika", "Kostka Rubika", "zuzywalne", "znane", Items.MAGENTA_GLAZED_TERRACOTTA, 0xF472B6, true, "Jednorazowy przedmiot mieszający ekwipunek przeciwnika.", "wiki.anarchia.gg"));
+        CATALOG.add(new EventEntry("dynamit_na_skale", "Dynamit na skałę", "zuzywalne", "znane", Items.TNT, 0xFB923C, true, "Ładunek ułatwiający niszczenie twardych struktur / bedrocku (wg opisów).", "wiki.anarchia.gg, SpigotMC"));
+        CATALOG.add(new EventEntry("hydro_klatka", "Hydro klatka", "stale", "czesc", Items.WATER_BUCKET, 0x38BDF8, true, "Stały gadżet/wyrzutnia PvP tworzący wodną pułapkę — dokładny rozmiar, czas trwania i cooldown niepotwierdzone.", "opisy YouTube, społeczność anarchia.gg"));
+        CATALOG.add(new EventEntry("piekielny_miecz", "Piekielny miecz", "stale", "czesc", Items.NETHERITE_SWORD, 0xF87171, true, "Stała broń eventowa — dokładne statystyki i zdolność specjalna niepotwierdzone.", "wiki.anarchia.gg"));
+        CATALOG.add(new EventEntry("smoczy_miecz", "Smoczy miecz", "stale", "czesc", Items.DIAMOND_SWORD, 0xC084FC, true, "Stała broń eventowa — dokładne statystyki i efekt niepotwierdzone.", "wiki.anarchia.gg"));
+        CATALOG.add(new EventEntry("piekielna_tarcza", "Piekielna tarcza", "stale", "czesc", Items.SHIELD, 0xFB923C, true, "Stały przedmiot defensywny — dokładne bonusy i umiejętność niepotwierdzone.", "wiki.anarchia.gg"));
+        CATALOG.add(new EventEntry("rog_jednorozca", "Róg Jednorożca", "stale", "czesc", Items.GOAT_HORN, 0xF472B6, true, "Rzadki gadżet mobilności/walki — dokładny efekt niepotwierdzony.", "wiki.anarchia.gg"));
+        CATALOG.add(new EventEntry("wedka_surferka", "Wędka surferka", "stale", "czesc", Items.FISHING_ROD, 0x38BDF8, true, "Gadżet mobilnościowy (ograniczany w strefach walki) — dokładny zasięg/cooldown niepotwierdzone.", "wiki.anarchia.gg"));
+        CATALOG.add(new EventEntry("rozdzka_iluzjonisty", "Różdżka iluzjonisty", "stale", "czesc", Items.BLAZE_ROD, 0xA78BFA, true, "Gadżet manipulacyjny/teleportacyjny — dokładne działanie niepotwierdzone.", "wiki.anarchia.gg"));
+        CATALOG.add(new EventEntry("turbo_trap", "Turbo Trap", "zuzywalne", "czesc", Items.TRIPWIRE_HOOK, 0xFACC15, true, "Szybkie rozstawianie pułapki w PvP — dokładne wymiary i działanie niepotwierdzone.", "SpigotMC, opisy YouTube"));
+        CATALOG.add(new EventEntry("cudowna_latarnia", "Cudowna Latarnia", "stale", "czesc", Items.LANTERN, 0xFDE047, true, "Rzadki, cenny przedmiot eventowy — dokładne działanie niepotwierdzone.", "opisy YouTube"));
+        CATALOG.add(new EventEntry("jajko_olafa", "Jajko Olafa", "wycofane", "czesc", Items.EGG, 0xBAE6FD, true, "Zimowy/świąteczny item eventowy do zaskoczenia przeciwnika — dokładny efekt niepotwierdzony.", "opisy YouTube"));
+        CATALOG.add(new EventEntry("ksiega_ulaskawienie", "Księga: Ułaskawienie", "stale", "czesc", Items.ENCHANTED_BOOK, 0x4ADE80, true, "Księga związana z ułaskawieniem / ochroną sprzętu — dokładna mechanika niepotwierdzona.", "wiki.anarchia.gg"));
+        CATALOG.add(new EventEntry("siekiera_grincha", "Siekiera Grincha", "stale", "nieznane", Items.IRON_AXE, 0x86EFAC, true, "Nie wiem dokładnie jak działa — nazwa z listy eventów świątecznych.", "wiki.anarchia.gg"));
+        CATALOG.add(new EventEntry("lopata_grincha", "Łopata Grincha", "wycofane", "nieznane", Items.IRON_SHOVEL, 0x86EFAC, true, "Nie wiem dokładnie jak działa — nazwa znaleziona w opisach filmów / SpigotMC.", "opisy YouTube, SpigotMC"));
+        CATALOG.add(new EventEntry("kosa", "Kosa", "stale", "nieznane", Items.NETHERITE_HOE, 0x94A3B8, true, "Nie wiem dokładnie jak działa — nazwa z listy eventówek.", "wiki.anarchia.gg, SpigotMC"));
+        CATALOG.add(new EventEntry("legendarna_fontanna", "Legendarna Fontanna", "stale", "nieznane", Items.BEACON, 0x67E8F9, true, "Nie wiem dokładnie jak działa — nazwa z wiki serwera.", "wiki.anarchia.gg"));
+        CATALOG.add(new EventEntry("mlot_thora", "Młot Thora (Mjollnir)", "wycofane", "nieznane", Items.MACE, 0xCBD5E1, true, "Nie wiem dokładnie jak działa — wycofana/historyczna nazwa z opisów YouTube.", "opisy YouTube"));
+        CATALOG.add(new EventEntry("katana_samuraja", "Katana Samuraja", "wycofane", "nieznane", Items.IRON_SWORD, 0xE2E8F0, true, "Nie wiem dokładnie jak działa — wycofana/historyczna nazwa z opisów YouTube.", "opisy YouTube"));
+        CATALOG.add(new EventEntry("zabi_hak", "Żabi hak", "wycofane", "nieznane", Items.FISHING_ROD, 0x4ADE80, true, "Nie wiem dokładnie jak działa — wycofana/historyczna nazwa z opisów YouTube.", "opisy YouTube"));
+        CATALOG.add(new EventEntry("piracka_szabla", "Piracka szabla", "wycofane", "nieznane", Items.GOLDEN_SWORD, 0xFBBF24, true, "Nie wiem dokładnie jak działa — wycofana/historyczna nazwa z opisów YouTube.", "opisy YouTube"));
+        CATALOG.add(new EventEntry("latarnia_zniwiarza", "Latarnia Żniwiarza", "wycofane", "nieznane", Items.SOUL_LANTERN, 0x38BDF8, true, "Nie wiem dokładnie jak działa — nazwa z eventu Halloween na YouTube.", "opisy YouTube"));
+        CATALOG.add(new EventEntry("wzmocniona_elytra", "Wzmocniona Elytra", "wycofane", "nieznane", Items.ELYTRA, 0xC084FC, true, "Nie wiem dokładnie jak działa — nazwa z opisów paczek eventówek na YouTube.", "opisy YouTube"));
+        CATALOG.add(new EventEntry("magiczny_cukierek", "Magiczny cukierek", "zuzywalne", "nieznane", Items.COOKIE, 0xFDBA74, true, "Nie wiem dokładnie jak działa — nazwa z materiałów o eventach.", "opisy YouTube, wiki.anarchia.gg"));
+            LOGGER.info("[FakeEve] Zaladowano {} eventowek do katalogu", CATALOG.size());
+        } catch (Throwable t) {
+            catalogLoaded = false;
+            LOGGER.error("[FakeEve] Blad ladowania katalogu", t);
+        }
+    }
+
+    private static void rebuildPreviewStacks() {
+        ensureCatalogLoaded();
+        for (EventEntry entry : CATALOG) {
+            try {
+                entry.previewStack = buildFakeStack(entry);
+            } catch (Throwable t) {
+                LOGGER.error("[FakeEve] Blad odswiezania {}", entry.id, t);
+            }
+        }
+    }
+
+    private static void openGuiNow(MinecraftClient client) {
+        try {
+            ensureCatalogLoaded();
+            client.setScreen(new FakeEveScreen());
+        } catch (Throwable t) {
+            LOGGER.error("[FakeEve] Nie udalo sie otworzyc GUI", t);
+            if (client.player != null) {
+                client.player.sendMessage(Text.literal("[FakeEve] Blad otwarcia GUI: " + t.getMessage()).styled(s -> s.withColor(0xF87171)), false);
+            }
+        }
     }
 
     private static void openGuiLater() {
         MinecraftClient client = MinecraftClient.getInstance();
         client.execute(() -> {
             if (client.player != null) {
-                client.setScreen(new FakeEveScreen());
+                openGuiNow(client);
             }
         });
     }
 
     private static EventEntry findEntry(String id) {
+        ensureCatalogLoaded();
         if (id == null) return null;
         String norm = id.trim().toLowerCase(Locale.ROOT);
         for (EventEntry entry : CATALOG) {
             if (entry.id.equalsIgnoreCase(norm)) return entry;
         }
         return null;
+    }
+
+    private static void playSafeSound(ClientPlayerEntity player, String soundPath, float volume, float pitch) {
+        try {
+            Identifier id = Identifier.tryParse("minecraft:" + soundPath);
+            if (id != null && Registries.SOUND_EVENT.containsId(id)) {
+                SoundEvent sound = Registries.SOUND_EVENT.get(id);
+                if (sound != null) {
+                    player.playSound(sound, volume, pitch);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private static ModelOverride readModelFromStack(ItemStack held) {
@@ -501,6 +574,7 @@ public class DiamentModClient implements ClientModInitializer {
 
     private static EventEntry findFakeEntryFromStack(ItemStack stack) {
         if (!isFakeItem(stack)) return null;
+        ensureCatalogLoaded();
         String displayName = stack.getName().getString();
         for (EventEntry entry : CATALOG) {
             if (entry.name.equals(displayName)) {
@@ -536,7 +610,7 @@ public class DiamentModClient implements ClientModInitializer {
         if ("korona_anarchii".equals(id)) {
             spawnRing(world, ParticleTypes.END_ROD, px, py + 2.1, pz, 0.65, 16);
             spawnRing(world, ParticleTypes.FLAME, px, py + 0.3, pz, 0.9, 16);
-            player.playSound(SoundEvents.BLOCK_AMETHYST_BLOCK_CHIME, 0.9f, 1.25f);
+            playSafeSound(player, "block.amethyst_block.chime", 0.9f, 1.25f);
             player.sendMessage(Text.literal("[FakeEve] Korona ANARCHII (tylko wizualnie): Speed II, Fire Res I, Strength II, Resistance III, Luck I").styled(s -> s.withColor(0xFACC15)), true);
         } else if ("totem_ulaskawienia".equals(id)) {
             for (int i = 0; i < 36; i++) {
@@ -545,24 +619,24 @@ public class DiamentModClient implements ClientModInitializer {
                 double rz = (world.random.nextDouble() - 0.5) * 1.4;
                 spawnParticle(world, ParticleTypes.TOTEM_OF_UNDYING, px + rx, py + 0.4 + ry, pz + rz, rx * 0.25, 0.15, rz * 0.25);
             }
-            player.playSound(SoundEvents.ITEM_TOTEM_USE, 0.7f, 1.0f);
+            playSafeSound(player, "item.totem.use", 0.7f, 1.0f);
             player.sendMessage(Text.literal("[FakeEve] Totem ulaskawienia (efekt tylko u Ciebie)").styled(s -> s.withColor(0x4ADE80)), true);
         } else if ("excalibur".equals(id)) {
             spawnParticle(world, ParticleTypes.SWEEP_ATTACK, px + lookX * 1.8, py + 1.2, pz + lookZ * 1.8, 0.0, 0.0, 0.0);
             spawnRing(world, ParticleTypes.ENCHANT, px + lookX * 1.8, py + 1.2, pz + lookZ * 1.8, 1.1, 20);
-            player.playSound(SoundEvents.ENTITY_PLAYER_ATTACK_SWEEP, 0.9f, 1.1f);
-            player.sendMessage(Text.literal("[FakeEve] Excalibur (tylko wizualnie — cięcie)").styled(s -> s.withColor(0x22D3EE)), true);
+            playSafeSound(player, "entity.player.attack.sweep", 0.9f, 1.1f);
+            player.sendMessage(Text.literal("[FakeEve] Excalibur (tylko wizualnie — ciecie)").styled(s -> s.withColor(0x22D3EE)), true);
         } else if ("boski_topor".equals(id)) {
             spawnRing(world, ParticleTypes.CLOUD, px, py + 0.3, pz, 2.2, 28);
             spawnRing(world, ParticleTypes.EXPLOSION, px, py + 0.5, pz, 2.6, 8);
-            player.playSound(SoundEvents.ENTITY_FIREWORK_ROCKET_LARGE_BLAST, 0.9f, 0.75f);
+            playSafeSound(player, "entity.firework_rocket.large_blast", 0.9f, 0.75f);
             player.sendMessage(Text.literal("[FakeEve] Boski Topor — fala uderzeniowa (tylko u Ciebie)").styled(s -> s.withColor(0xFB923C)), true);
         } else if ("trojzab_posejdona".equals(id)) {
             for (int y = 0; y < 14; y++) {
                 spawnParticle(world, ParticleTypes.ELECTRIC_SPARK, fx, py + y * 0.6, fz, 0.0, 0.02, 0.0);
             }
             spawnRing(world, ParticleTypes.SPLASH, fx, py + 0.4, fz, 1.8, 24);
-            player.playSound(SoundEvents.ENTITY_LIGHTNING_BOLT_THUNDER, 0.65f, 1.1f);
+            playSafeSound(player, "entity.lightning_bolt.thunder", 0.65f, 1.1f);
             player.sendMessage(Text.literal("[FakeEve] Trojzab Posejdona — blyskawica (tylko u Ciebie)").styled(s -> s.withColor(0x38BDF8)), true);
         } else if ("luk_kupidyna".equals(id)) {
             for (int i = 0; i < 18; i++) {
@@ -571,7 +645,7 @@ public class DiamentModClient implements ClientModInitializer {
                 double rz = (world.random.nextDouble() - 0.5) * 1.2;
                 spawnParticle(world, ParticleTypes.HEART, fx + rx, fy + ry, fz + rz, 0.0, 0.05, 0.0);
             }
-            player.playSound(SoundEvents.ENTITY_ARROW_SHOOT, 0.9f, 1.3f);
+            playSafeSound(player, "entity.arrow.shoot", 0.9f, 1.3f);
             player.sendMessage(Text.literal("[FakeEve] Luk Kupidyna (tylko wizualnie)").styled(s -> s.withColor(0xF472B6)), true);
         } else if ("arcus_magnus".equals(id)) {
             for (int i = 0; i < 24; i++) {
@@ -580,11 +654,11 @@ public class DiamentModClient implements ClientModInitializer {
                 double rz = (world.random.nextDouble() - 0.5) * 1.0;
                 spawnParticle(world, ParticleTypes.WITCH, fx + rx, fy + ry, fz + rz, 0.0, 0.04, 0.0);
             }
-            player.playSound(SoundEvents.ENTITY_ARROW_SHOOT, 0.9f, 0.9f);
+            playSafeSound(player, "entity.arrow.shoot", 0.9f, 0.9f);
             player.sendMessage(Text.literal("[FakeEve] Arcus Magnus (tylko wizualnie)").styled(s -> s.withColor(0xC084FC)), true);
         } else if ("sakiewka_dropu".equals(id)) {
             spawnRing(world, ParticleTypes.HAPPY_VILLAGER, px, py + 1.0, pz, 0.9, 14);
-            player.playSound(SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 0.8f, 1.2f);
+            playSafeSound(player, "entity.experience_orb.pickup", 0.8f, 1.2f);
             player.sendMessage(Text.literal("[FakeEve] Sakiewka dropu (tylko wizualnie)").styled(s -> s.withColor(0xD97706)), true);
         } else if ("bombarda_maxima".equals(id) || "dynamit_na_skale".equals(id)) {
             spawnParticle(world, ParticleTypes.EXPLOSION, fx, py + 0.9, fz, 0.0, 0.0, 0.0);
@@ -594,11 +668,11 @@ public class DiamentModClient implements ClientModInitializer {
                 double rz = (world.random.nextDouble() - 0.5) * 1.8;
                 spawnParticle(world, "bombarda_maxima".equals(id) ? ParticleTypes.FLAME : ParticleTypes.LARGE_SMOKE, fx + rx, py + 0.4 + ry, fz + rz, rx * 0.1, 0.08, rz * 0.1);
             }
-            player.playSound(SoundEvents.ENTITY_FIREWORK_ROCKET_LARGE_BLAST, 1.0f, 0.6f);
+            playSafeSound(player, "entity.firework_rocket.large_blast", 1.0f, 0.6f);
             player.sendMessage(Text.literal("[FakeEve] " + entry.name + " — wybuch (tylko u Ciebie)").styled(s -> s.withColor(0xF87171)), true);
         } else if ("krew_wampira".equals(id)) {
             spawnRing(world, ParticleTypes.HEART, px, py + 1.1, pz, 0.85, 14);
-            player.playSound(SoundEvents.ENTITY_WITCH_DRINK, 0.8f, 1.0f);
+            playSafeSound(player, "entity.witch.drink", 0.8f, 1.0f);
             player.sendMessage(Text.literal("[FakeEve] Krew wampira — pelne HP (tylko wizualnie)").styled(s -> s.withColor(0xEF4444)), true);
         } else if ("sniezka_zamiany".equals(id)) {
             for (int i = 0; i < 22; i++) {
@@ -607,12 +681,12 @@ public class DiamentModClient implements ClientModInitializer {
                 double rz = (world.random.nextDouble() - 0.5) * 1.2;
                 spawnParticle(world, i % 2 == 0 ? ParticleTypes.SNOWFLAKE : ParticleTypes.PORTAL, px + rx, py + ry, pz + rz, 0.0, 0.04, 0.0);
             }
-            player.playSound(SoundEvents.ENTITY_ENDERMAN_TELEPORT, 0.75f, 1.2f);
+            playSafeSound(player, "entity.enderman.teleport", 0.75f, 1.2f);
             player.sendMessage(Text.literal("[FakeEve] Sniezka zamiany miejsc (tylko wizualnie)").styled(s -> s.withColor(0xE2E8F0)), true);
         } else if ("kostka_rubika".equals(id)) {
             spawnRing(world, ParticleTypes.PORTAL, fx, fy, fz, 1.0, 20);
             spawnRing(world, ParticleTypes.ENCHANT, fx, fy, fz, 0.8, 16);
-            player.playSound(SoundEvents.ENTITY_ENDERMAN_TELEPORT, 0.65f, 1.45f);
+            playSafeSound(player, "entity.enderman.teleport", 0.65f, 1.45f);
             player.sendMessage(Text.literal("[FakeEve] Kostka Rubika — przetasowanie EQ (tylko wizualnie)").styled(s -> s.withColor(0xF472B6)), true);
         } else if ("hydro_klatka".equals(id)) {
             double r = 2.0;
@@ -634,11 +708,11 @@ public class DiamentModClient implements ClientModInitializer {
                 spawnParticle(world, ParticleTypes.BUBBLE, px - r, hy, pz + r, 0.0, 0.02, 0.0);
                 spawnParticle(world, ParticleTypes.BUBBLE, px + r, hy, pz + r, 0.0, 0.02, 0.0);
             }
-            player.playSound(SoundEvents.ENTITY_PLAYER_SPLASH, 0.9f, 1.0f);
+            playSafeSound(player, "entity.player.splash", 0.9f, 1.0f);
             player.sendMessage(Text.literal("[FakeEve] Hydro klatka (wizualny podglad — dokladny rozmiar/czas nieznane)").styled(s -> s.withColor(0x38BDF8)), true);
         } else {
             spawnRing(world, ParticleTypes.CLOUD, px, py + 1.0, pz, 0.6, 10);
-            player.playSound(SoundEvents.BLOCK_AMETHYST_BLOCK_CHIME, 0.55f, 1.0f);
+            playSafeSound(player, "block.amethyst_block.chime", 0.55f, 1.0f);
             player.sendMessage(Text.literal("[FakeEve] " + entry.name + " — nie wiem dokladnie jak dziala (tylko wizualne)").styled(s -> s.withColor(0x94A3B8)), true);
         }
     }
@@ -651,7 +725,7 @@ public class DiamentModClient implements ClientModInitializer {
         ItemStack stack = buildFakeStack(entry);
         int targetSlot = findTargetSlot(player);
         player.getInventory().setStack(targetSlot, stack);
-        player.playSound(SoundEvents.ENTITY_ITEM_PICKUP, 0.7f, 1.15f);
+        playSafeSound(player, "entity.item.pickup", 0.7f, 1.15f);
         player.sendMessage(Text.literal("[FakeEve] Otrzymano (lokalnie): " + entry.name).styled(s -> s.withColor(0x72D697)), true);
     }
 
@@ -772,6 +846,7 @@ public class DiamentModClient implements ClientModInitializer {
 
         FakeEveScreen() {
             super(Text.literal("FakeEve"));
+            ensureCatalogLoaded();
             rebuildFiltered();
         }
 
@@ -923,30 +998,25 @@ public class DiamentModClient implements ClientModInitializer {
         public void render(DrawContext context, int mouseX, int mouseY, float delta) {
         this.renderBackground(context, mouseX, mouseY, delta);
 
-            // Ciemny panel glowny
             context.fill(panelX, panelY, panelX + PANEL_W, panelY + PANEL_H, 0xF00F1412);
             drawRectBorder(context, panelX, panelY, PANEL_W, PANEL_H, 0xFF28362F);
             context.fill(panelX, panelY, panelX + PANEL_W, panelY + 26, 0xFF0A0F0D);
             context.fill(panelX, panelY + 26, panelX + PANEL_W, panelY + 27, 0xFF233029);
 
-            // Naglowek
             context.drawTextWithShadow(this.textRenderer, "FakeEve v" + MOD_VERSION, panelX + 10, panelY + 9, 0xFFEDF1EE);
             String note = "tylko u Ciebie | 3D: " + MODEL_OVERRIDES.size() + " | " + filtered.size() + " szt.";
             int nw = this.textRenderer.getWidth(note);
             context.drawTextWithShadow(this.textRenderer, note, panelX + PANEL_W - nw - 10, panelY + 9, 0xFFF59E0B);
 
-            // Etykieta pola wyszukiwania
             context.drawTextWithShadow(this.textRenderer, "Szukaj:", panelX + 12, panelY + 65, 0xFF93A198);
 
             super.render(context, mouseX, mouseY, delta);
 
-            // Numer strony
             int totalPages = Math.max(1, (filtered.size() + PER_PAGE - 1) / PER_PAGE);
             String pageStr = (page + 1) + "/" + totalPages;
             int pw = this.textRenderer.getWidth(pageStr);
             context.drawTextWithShadow(this.textRenderer, pageStr, panelX + 66 + (36 - pw) / 2, panelY + PANEL_H - 22, 0xFFCBD5CE);
 
-            // Rysowanie kart eventowek
             ItemStack hoveredStack = null;
             for (int i = 0; i < PER_PAGE; i++) {
                 int idx = page * PER_PAGE + i;
@@ -962,16 +1032,13 @@ public class DiamentModClient implements ClientModInitializer {
                 context.fill(sx, sy, sx + CELL_W, sy + CELL_H, bg);
                 drawRectBorder(context, sx, sy, CELL_W, CELL_H, border);
 
-                // Kropka statusu wiedzy (prawy gorny rog)
                 context.fill(sx + CELL_W - 7, sy + 4, sx + CELL_W - 3, sy + 8, sCol);
 
-                // Niebieska kropka w lewym gornym rogu gdy przypisany jest prawdziwy model 3D
                 ModelOverride ov = MODEL_OVERRIDES.get(entry.id);
                 if (ov != null && ov.hasCustomModel()) {
                     context.fill(sx + 3, sy + 4, sx + 7, sy + 8, 0xFF38BDF8);
                 }
 
-                // Ikona Minecraft (lub prawdziwy model 3D z resourcepacka)
                 context.drawItem(entry.previewStack, sx + 23, sy + 5);
 
                 String shortName = this.textRenderer.trimToWidth(entry.name, CELL_W - 6);

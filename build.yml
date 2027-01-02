@@ -96,6 +96,14 @@ jobs:
       - name: Zbuduj mod (.jar) dla Minecraft Java 1.21.8
         run: ./gradlew build --no-daemon
 
+      - name: Sprawdź zawartość zbudowanego pliku .jar
+        run: |
+          ls -lh build/libs/
+          for f in build/libs/*.jar; do
+            echo "=== $f ==="
+            jar tf "$f" | grep -E "DiamentModClient|fabric.mod.json" || true
+          done
+
       - name: Udostępnij gotowy plik .jar do pobrania
         uses: actions/upload-artifact@v4
         with:
