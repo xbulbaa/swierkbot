@@ -1,7 +1,8 @@
 {
-  "category.diamentbot": "DiamentBot",
-  "key.category.diamentbot.main": "DiamentBot",
+  "category.diamentbot": "MineGUI",
+  "key.category.diamentbot.main": "MineGUI",
   "key.diamentbot.toggle": "Start / Stop kopania",
-  "key.diamentbot.gui": "Otwórz GUI DiamentBot",
-  "key.diamentbot.mode": "Przełącz tryb (RUDY / TUNEL / TURBO)"
+  "key.diamentbot.gui": "Otwórz GUI MineGUI",
+  "key.diamentbot.mode": "Przełącz tryb (RUDY / TUNEL / KAMIEN)",
+  "key.diamentbot.esp": "Włącz / Wyłącz podświetlanie (ESP)"
 }

@@ -13,4 +13,4 @@ pluginManagement {
     }
 }
 
-rootProject.name = 'diamentbot'
+rootProject.name = 'minegui'

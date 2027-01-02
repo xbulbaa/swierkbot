@@ -1,4 +1,4 @@
-name: Build DiamentBot
+name: Build MineGUI
 
 on:
   push:
@@ -19,7 +19,7 @@ jobs:
           distribution: 'temurin'
           cache: 'gradle'
 
-      - name: Usuń pozostałe pliki szablonu ExampleMod i SwierkBot
+      - name: Usuń pozostałe pliki szablonu ExampleMod i stare klasy
         run: |
           rm -rf src/main/java/com/example src/client/java/com/example
           rm -f src/main/java/pl/swierkbot/SwierkModClient.java
@@ -41,7 +41,7 @@ jobs:
               if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
                   def replacement = rewriteUrl(repo.url)
                   if (replacement != null) {
-                      println "DiamentBot mirror: ${repo.url} -> ${replacement}"
+                      println "MineGUI mirror: ${repo.url} -> ${replacement}"
                       repo.setUrl(replacement)
                   }
                   def newArtifacts = []
@@ -90,7 +90,7 @@ jobs:
       - name: Sprawdź pliki przed kompilacją
         run: |
           ls -la src/main/java/pl/swierkbot/
-          grep -n "MOD_VERSION" src/main/java/pl/swierkbot/DiamentModClient.java || echo "UWAGA: brak MOD_VERSION — stary plik!"
+          grep -n "MOD_VERSION" src/main/java/pl/swierkbot/DiamentModClient.java || echo "UWAGA: brak MOD_VERSION"
           cat src/main/resources/fabric.mod.json
 
       - name: Zbuduj mod (.jar) dla Minecraft Java 1.21.8
@@ -99,7 +99,7 @@ jobs:
       - name: Udostępnij gotowy plik .jar do pobrania
         uses: actions/upload-artifact@v4
         with:
-          name: diamentbot-1.21.8-v1.9.1-jar
+          name: minegui-1.21.8-v2.1.0-jar
           path: |
             build/libs/*.jar
             !build/libs/*-sources.jar

@@ -1,24 +1,18 @@
-DiamentBot v1.9.1 (RUDY / TUNEL / TURBO + Obszar + GUI) - Minecraft Java 1.21.8 (Fabric)
-Domyślne klawisze: Start/Stop: F7 | GUI: O | Tryb: M
+MineGUI v2.1.0 — Minecraft Java 1.21.8 (Fabric)
+Domyślne klawisze: GUI: O (/dgui) | ESP: X (/desp) | Kopanie: H | Tryb: M
 
-Nowości w v1.9.1:
-- Wyłączone zbieranie dropów — bot od razu kopie kolejne rudy / bloki
-- Tryb RUDY: automatycznie szuka i kopie wszystkie rudy widoczne przy sobie
-- Tryb TURBO: kopie co popadnie bez żadnego schematu i liczy TYLKO naprawdę wykopane (potwierdzone przez serwer) bloki
-- Zaznaczanie obszaru (zakładka "Obszar" w GUI lub /dpos1 /dpos2) — bot nie wychodzi poza wyznaczoną strefę i pokazuje ją cząsteczkami
+Zakładki w GUI:
+  1. ESP      — podświetlanie wybranych bloków pod ziemią oraz graczy (na ziemi i pod ziemią) + wybór kolorów
+  2. Kopanie  — Start/Stop, tryb RUDY / TUNEL / KAMIEN, rozmiar tunelu, zasięg, prędkość kamery
+  3. Obszar   — Pos1 / Pos2, presety 21x21 i 51x51, Ignoruj Y, cząsteczki granicy
+  4. Ochrona  — stop przed lawą, auto-zmiana kilofa, AutoLog, Auto-Komenda (/sell all itp.)
+  5. Filtry   — własna lista bloków ESP, filtr kopania i whitelist AutoLog
+  6. Staty    — czas sesji, wykopane bloki i rudy, tempo/godz., kilof i bindy (H/O/M/X)
 
-Komendy w grze:
-  /dgui                           - otworz GUI DiamentBot (4 zakladki)
-  /dstart / /dstop                - start / stop kopania
-  /dmode                          - przelacz tryb RUDY / TUNEL / TURBO
-  /dpos1 / /dpos2                 - zaznacz narozniki obszaru
-  /diament area on|off|clear|info - zarzadzaj obszarem
-  /dlogout                        - wlacz/wylacz AutoLog
-  /diament whitelist add|remove|list <nick> - whitelist graczy dla AutoLog
-  /diament info                   - pokaz ustawienia i prawdziwy licznik wykopanych blokow
+Uwaga: Mody podświetlające bloki i graczy (ESP) są zwykle zabronione na publicznych serwerach — używaj na singleplayer lub prywatnym świecie.
 
-1. Rozpakuj ten ZIP i wrzuc pliki z zachowaniem folderow do swojego repozytorium na GitHub -> Commit changes.
-2. Wejdz w zakladke "Actions" -> poczekaj 1-2 min na zielony znaczek przy "Build DiamentBot" -> pobierz "diamentbot-1.21.8-v1.9.1-jar" z sekcji "Artifacts".
-3. Rozpakuj pobrany plik i wrzuc SAM plik diamentbot-1.21.8-1.9.1.jar prosto do folderu mods/ (bez podfolderu Artifacts/, bez -sources.jar i usun stare pliki diamentbot-*.jar).
-4. Odpal Minecraft Java (Fabric 1.21.8 + Fabric API).
-5. W grze nacisnij O (lub /dgui) aby skonfigurowac bota, potem F7 aby zaczac kopac!
+Instalacja przez GitHub Actions:
+1. Rozpakuj ten ZIP i wrzuć pliki (z zachowaniem folderów) do swojego repozytorium na GitHub.
+2. Wejdź w zakładkę "Actions", poczekaj 1-2 minuty na zielony znacznik przy "Build MineGUI".
+3. Pobierz artefakt minegui-1.21.8-v2.1.0-jar, rozpakuj i wrzuć plik .jar do .minecraft/mods/ razem z Fabric API.
+4. Odpal Minecraft Java 1.21.8 (Fabric) i naciśnij O w grze!

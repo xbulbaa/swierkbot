@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
   "id": "diamentbot",
-  "version": "1.9.1",
-  "name": "DiamentBot",
-  "description": "DiamentBot (Box PvP) — szybkie kopanie bloków i rud diamentu dla Minecraft Java Edition 1.21.8.",
+  "version": "2.1.0",
+  "name": "MineGUI",
+  "description": "Nowoczesne GUI do Minecraft Java 1.21.8 — podświetlanie wybranych bloków pod ziemią i graczy (z wyborem kolorów), automatyczne kopanie, strefa Pos1/Pos2, ochrona i statystyki.",
   "authors": [
-    "DiamentBot"
+    "MineGUI"
   ],
   "environment": "client",
   "entrypoints": {
